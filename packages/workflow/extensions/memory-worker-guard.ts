@@ -94,6 +94,16 @@ function canRead(config: GuardConfig, path: string, toolName: string): boolean {
   return isProjectMarkdown(config.detailsDir, path);
 }
 
+/** Said with every refused read, so the model's one retry can hit an allowed path. */
+function allowedReads(config: GuardConfig): string {
+  return [
+    "只允许读取：",
+    ...config.sessionFiles.map((file) => `- 来源会话（read/grep 的 path 直接填这个文件，不要填所在目录）：${file}`),
+    `- 记忆索引：${config.memoryFile}`,
+    `- 项目记忆目录里的 Markdown：${config.detailsDir}`,
+  ].join("\n");
+}
+
 function canWrite(config: GuardConfig, path: string): boolean {
   return isProjectMarkdown(config.detailsDir, path) && !(config.notesDir && isInside(config.notesDir, path));
 }
@@ -135,9 +145,16 @@ export default function memoryWorkerGuard(
     }
 
     if (event.toolName === "read" || event.toolName === "grep") {
-      return canRead(config, path, event.toolName)
-        ? undefined
-        : blocked(`禁止读取 ${path}`);
+      if (canRead(config, path, event.toolName)) return undefined;
+      // The worker's commonest mistake (21 of 24 blocks in a week of logs): grep
+      // with the sessions directory as `path` when it means its own session file.
+      // With a single source session there is nothing ambiguous to refuse.
+      const enclosed = config.sessionFiles.filter((file) => file !== path && isInside(path, file));
+      if (event.toolName === "grep" && enclosed.length === 1) {
+        input.path = enclosed[0];
+        return undefined;
+      }
+      return blocked(`禁止读取 ${path}\n${allowedReads(config)}`);
     }
 
     if (!canWrite(config, path)) return blocked(`禁止修改 ${path}`);

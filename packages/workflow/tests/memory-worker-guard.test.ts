@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -293,4 +293,22 @@ test("guard leaves workspace lease release to the parent after completion bookke
 
   assert.equal(await pathMissing(harness.lockFile), false);
   assert.equal(await pathMissing(otherProjectLock), false);
+});
+
+test("grep on the folder holding the only source session is narrowed to that session", async (t) => {
+  // 21 of 24 guard blocks in a week of logs were exactly this call.
+  const harness = await createGuardHarness(t);
+  const input: Record<string, unknown> = { pattern: "部署", path: harness.root };
+  const result = await harness.call(event("grep", input), harness.context);
+  assert.equal(result, undefined);
+  assert.equal(input.path, await realpath(harness.sessionFile));
+});
+
+test("a refused read names the paths that are allowed, so one retry can succeed", async (t) => {
+  const harness = await createGuardHarness(t);
+  const result = await harness.call(event("read", { path: harness.root }), harness.context);
+  assert.equal(result.block, true);
+  assert.match(result.reason, /禁止读取/);
+  assert.ok(result.reason.includes(await realpath(harness.sessionFile)), result.reason);
+  assert.match(result.reason, /不要填所在目录/);
 });
