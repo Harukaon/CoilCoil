@@ -22,6 +22,7 @@
       "./extensions/compaction.ts",
       "./extensions/default-tools.ts",
       "./extensions/file-diff.ts",
+      "./extensions/image-limits.ts",
       "./extensions/fast.ts",
       "./extensions/goal.ts",
       "./extensions/mcp-tools.ts",

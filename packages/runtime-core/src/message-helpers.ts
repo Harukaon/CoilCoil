@@ -21,6 +21,7 @@ import {
   isRecord,
   stringValue
 } from "./runtime-utils.js";
+import { COILCOIL_IMAGE_RESIZE } from "@coilcoil/workflow/extensions/image-limits.js";
 import { splitInlineThinking } from "./inline-thinking.js";
 
 /** A prompt CoilCoil handed to Pi, waiting for Pi to echo it back as a user message. */
@@ -542,7 +543,11 @@ export async function preparePromptImages(images: PromptImage[] | undefined): Pr
   const hints: string[] = [];
   for (const [index, image] of images.entries()) {
     if (!image.mimeType.startsWith("image/") || !image.data) throw new Error("粘贴的图片数据无效。");
-    const processed = await processImage(Buffer.from(image.data, "base64"), image.mimeType, { autoResizeImages: true });
+    // Pasted images use the same limits as tool results (see image-limits.ts).
+    const processed = await processImage(Buffer.from(image.data, "base64"), image.mimeType, {
+      autoResizeImages: true,
+      resizeOptions: COILCOIL_IMAGE_RESIZE,
+    });
     if (!processed.ok) throw new Error(`第 ${index + 1} 张图片无法处理：${processed.message}`);
     const context = typeof image.context === "string" && image.context.trim()
       ? image.context.slice(0, 30_000)
