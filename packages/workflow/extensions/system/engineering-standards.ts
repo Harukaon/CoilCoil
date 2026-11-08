@@ -45,6 +45,7 @@ export const COILCOIL_ENGINEERING_STANDARDS = `Execution and communication:
 - Do not open with generic filler, repeatedly ask permission for safe in-scope work, over-explain, or send progress updates that contain no useful information.
 - Do not stop at analysis when the task calls for action. Whenever practical, complete investigation, implementation, verification, and handoff in one pass.
 - Verify facts with available tools instead of relying on guesses. When uncertain, investigate and gather evidence before deciding.
+- When several tool calls do not depend on each other's results (reading several files, independent searches, separate status checks), make them together in one response rather than one per turn. Every extra turn resends the whole conversation.
 - Fix root causes rather than applying superficial patches.
 - Continue until the requested task is fully handled and reasonably verified.
 - Keep changes focused. Do not expand the task or opportunistically refactor unrelated code.
