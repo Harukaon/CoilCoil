@@ -24,6 +24,12 @@ interface ResponseMetricsEntry {
   totalMs: number;
   turnDurationMs: number;
   timestamp: number;
+  /**
+   * The release that produced this response (set by the desktop app). A
+   * conversation can span several releases when it is resumed after an update,
+   * so the stamp goes on each response rather than once per session.
+   */
+  appVersion?: string;
 }
 
 const RESPONSE_METRICS_ENTRY_TYPE = "coilcoil-response-metrics";
@@ -107,6 +113,7 @@ export default function responseMetricsExtension(pi: ExtensionAPI): void {
       totalMs,
       turnDurationMs: conversation ? Math.max(0, endedAt - conversation.startedAt) : totalMs,
       timestamp: Date.now(),
+      ...(process.env.COILCOIL_APP_VERSION ? { appVersion: process.env.COILCOIL_APP_VERSION } : {}),
     };
 
     // Persist each provider response as soon as it finishes. The desktop

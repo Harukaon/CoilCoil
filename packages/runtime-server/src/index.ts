@@ -888,7 +888,11 @@ export function attachProcessIpc(options = runtimeOptionsFromEnvironment()): Run
   // An uncaught exception here already ended the process and told the user only
   // "runtime exited with code 1"; keep that ending, and add the reason.
   installProcessErrorHandlers(server.log, { exitOnUncaught: true });
-  server.log.info("process", "runtime_started", processStartupData({ agentDir: options.agentDir }));
+  server.log.info("process", "runtime_started", processStartupData({
+    agentDir: options.agentDir,
+    // Set by the desktop main process; lets every runtime log and daily digest name its release.
+    ...(process.env.COILCOIL_APP_VERSION ? { appVersion: process.env.COILCOIL_APP_VERSION } : {}),
+  }));
   void server.startLocalMcpAccess().catch((error) => {
     server.log.error("mcp", "local_access_start_failed", error);
     process.stderr.write(`[coilcoil-runtime] local MCP access failed: ${errorMessage(error)}\n`);

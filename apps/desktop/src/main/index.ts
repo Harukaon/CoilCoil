@@ -406,6 +406,8 @@ class RuntimeHost {
       execPath: process.execPath,
       env: {
         ...process.env,
+        // Stamped on runtime logs and per-response metrics so releases can be compared.
+        COILCOIL_APP_VERSION: app.getVersion(),
         // Node ignores the system proxy; without this the runtime's model
         // requests and WebSockets go out directly. See system-proxy.ts.
         ...proxyEnvironment(),

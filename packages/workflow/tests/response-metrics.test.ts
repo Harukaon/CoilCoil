@@ -89,3 +89,28 @@ test("each provider response is published before the complete agent run settles"
   emit("agent_settled");
   assert.equal(entries.length, 2);
 });
+
+test("each response records the app release that produced it", (t) => {
+  const previous = process.env.COILCOIL_APP_VERSION;
+  t.after(() => {
+    if (previous === undefined) delete process.env.COILCOIL_APP_VERSION;
+    else process.env.COILCOIL_APP_VERSION = previous;
+  });
+  const handlers = new Map<string, (event?: any, context?: any) => void>();
+  const entries: Array<{ appVersion?: string }> = [];
+  responseMetricsExtension({
+    on: (name: string, handler: (event?: any, context?: any) => void) => { handlers.set(name, handler); },
+    appendEntry: (_type: string, data: { appVersion?: string }) => { entries.push(data); },
+  } as unknown as ExtensionAPI);
+  const respond = (): void => {
+    handlers.get("before_provider_request")!();
+    handlers.get("message_end")!({ message: { role: "assistant", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } } }, { hasUI: false });
+  };
+
+  process.env.COILCOIL_APP_VERSION = "0.1.0-beta.170";
+  respond();
+  delete process.env.COILCOIL_APP_VERSION;
+  respond();
+  assert.equal(entries[0]!.appVersion, "0.1.0-beta.170");
+  assert.equal("appVersion" in entries[1]!, false, "CLI and tests without the variable record no version");
+});
