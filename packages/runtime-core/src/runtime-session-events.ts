@@ -18,6 +18,7 @@ import {
   toolResultText,
 } from "./message-helpers.js";
 import { agentRetryRuntimeEvent } from "./runtime-agent-retry.js";
+import { recordRuntimeModelResponse, recordRuntimeUsageEntry } from "./runtime-usage-ledger.js";
 import {
   buildSessionTitlePrompt,
   claimSessionTitleAttempt,
@@ -63,7 +64,6 @@ import {
 
 /** How soon to re-check a queue that only Pi's streaming flag is holding. */
 const DRAIN_RETRY_MS = 200;
-
 export abstract class RuntimeSessionEvents extends RuntimeToolState {
   protected handleSessionEvent(event: AgentSessionEvent): void {
     const active = this.active;
@@ -235,6 +235,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
           this.publishRuntimeInspection(active);
           break;
         case "entry_appended":
+          recordRuntimeUsageEntry(event.entry, active);
           if (event.entry.type === "message" && event.entry.message.role === "user") {
             const correlatedId = active.activeUserId ?? active.lastUserId;
             if (correlatedId) active.messageIds.set(event.entry.message, correlatedId);
@@ -519,7 +520,6 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
       this.emitEvent({ type: "runtime_error", message: errorMessage(error), detail: errorDetail(error) });
     }
   }
-
   /** Name the first completed turn once, without blocking the conversation. */
   private async nameSessionFromFirstTurn(active: ActiveSession): Promise<void> {
     // Claim synchronously before the first await: duplicate settle events must not
@@ -560,6 +560,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
         systemPrompt: SESSION_TITLE_SYSTEM_PROMPT,
         messages: [{ role: "user", content: buildSessionTitlePrompt(userText, assistantText), timestamp: Date.now() }],
       });
+      recordRuntimeModelResponse(reply, active, "session-title");
       const title = sanitizeSessionTitle(contentParts(reply.content).text);
       if (!title) {
         this.log.info("session-title", "unusable_reply", { preview: contentParts(reply.content).text.slice(0, 120) });

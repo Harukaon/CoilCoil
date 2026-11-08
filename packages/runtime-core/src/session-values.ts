@@ -1,4 +1,5 @@
 import { toolRunId } from "./tool-run-ids.js";
+import { outputTokensPerSecond } from "@coilcoil/workflow/extensions/response-speed.js";
 import {
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
@@ -150,23 +151,23 @@ export function restoredPurposeFor(
 
 export function responseMetricsFromData(data: unknown): ResponseMetrics | undefined {
   if (!isRecord(data)) return undefined;
-  const outputTokens = Number(data.outputTokens);
-  const totalMs = Number(data.totalMs);
-  const turnDurationMs = Number(data.turnDurationMs);
-  const timestamp = Number(data.timestamp);
-  if (![outputTokens, totalMs, turnDurationMs, timestamp].every(Number.isFinite)) return undefined;
-  const firstTokenMs = Number(data.firstTokenMs);
-  const averageTokensPerSecond = Number(data.averageTokensPerSecond);
-  const inputTokens = Number(data.inputTokens);
-  const cacheReadTokens = Number(data.cacheReadTokens);
-  const cacheWriteTokens = Number(data.cacheWriteTokens);
+  const nonnegativeNumber = (value: unknown): number | undefined => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const tokenCount = (value: unknown): number | undefined => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const outputTokens = tokenCount(data.outputTokens);
+  const totalMs = nonnegativeNumber(data.totalMs);
+  const turnDurationMs = nonnegativeNumber(data.turnDurationMs);
+  const timestamp = nonnegativeNumber(data.timestamp);
+  if (outputTokens === undefined || totalMs === undefined || turnDurationMs === undefined || timestamp === undefined) return undefined;
+  const firstTokenMs = nonnegativeNumber(data.firstTokenMs);
   return {
-    firstTokenMs: Number.isFinite(firstTokenMs) ? firstTokenMs : undefined,
-    averageTokensPerSecond: Number.isFinite(averageTokensPerSecond) ? averageTokensPerSecond : undefined,
-    inputTokens: Number.isFinite(inputTokens) ? inputTokens : undefined,
+    firstTokenMs: firstTokenMs !== undefined && firstTokenMs <= totalMs ? firstTokenMs : undefined,
+    // Recalculate legacy entries too, so the former 1ms denominator cannot
+    // restore a spurious spike after reopening a session.
+    averageTokensPerSecond: outputTokensPerSecond(outputTokens, totalMs, firstTokenMs),
+    inputTokens: tokenCount(data.inputTokens),
     outputTokens,
-    cacheReadTokens: Number.isFinite(cacheReadTokens) ? cacheReadTokens : undefined,
-    cacheWriteTokens: Number.isFinite(cacheWriteTokens) ? cacheWriteTokens : undefined,
+    cacheReadTokens: tokenCount(data.cacheReadTokens),
+    cacheWriteTokens: tokenCount(data.cacheWriteTokens),
     totalMs,
     turnDurationMs,
     timestamp,

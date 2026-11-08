@@ -80,7 +80,8 @@ export interface RemoteAccessOptions {
   platform: DesktopPlatform;
   rendererUrl?: string;
   rendererDir: string;
-  invoke(channel: string, args: unknown[]): Promise<unknown>;
+  invoke(channel: string, args: unknown[], ownerId: string): Promise<unknown>;
+  onClientDisconnected?(ownerId: string): void;
   log(level: "info" | "warn" | "error", event: string, data?: Record<string, unknown>): void;
   onStateChanged(state: RemoteAccessState): void;
 }
@@ -248,6 +249,7 @@ export class RemoteAccessController {
       // while packaged/remote access keeps the normal auth gate.
       allowLoopback: Boolean(this.options.rendererUrl),
       invoke: this.options.invoke,
+      onClientDisconnected: this.options.onClientDisconnected,
       log: this.options.log,
       trustLocalNetwork: () => this.config.trustLocalNetwork,
       onClientsChanged: () => this.publish(),

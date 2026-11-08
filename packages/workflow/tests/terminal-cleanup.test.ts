@@ -83,7 +83,8 @@ test("bash exposes bounded foreground wait instead of a default hard timeout", a
   context.after(shutdown);
 
   const properties = tools.get("bash").parameters.properties;
-  assert.equal(properties.block_until_ms.default, 1_000);
+  assert.equal(properties.block_until_ms.default, 10_000);
+  assert.equal(properties.block_until_ms.maximum, 10_000);
   assert.equal(properties.timeout_ms.default, undefined);
 
   const result = await runBash({
@@ -111,6 +112,19 @@ test("bash streams partial output while it is inside the foreground window", asy
   assert.ok(updates.some((update) => /START/.test(update.content[0]?.text ?? "")));
   assert.equal(result.details.status, "exited");
   assert.match(result.details.output, /START.*END/s);
+});
+
+test("an ordinary multi-second command completes in its original call without a background wake-up", async (context) => {
+  const { runBash, shutdown, entries } = createHarness();
+  context.after(shutdown);
+  const startedAt = performance.now();
+  const result = await runBash({ command: "sleep 1.5; printf SHORT_QUERY_DONE" });
+  assert.equal(result.details.status, "exited");
+  assert.equal(result.details.popped_out_into_background, false);
+  assert.equal(result.details.is_running_in_background, false);
+  assert.match(result.details.output, /SHORT_QUERY_DONE/);
+  assert.ok(performance.now() - startedAt < 8_000, "completion returns before the full foreground budget");
+  assert.equal(entries.length, 0, "foreground completion must not schedule a second agent turn");
 });
 
 test("bash automatically hands a long command to the terminal manager", async (context) => {

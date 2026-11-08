@@ -1,10 +1,10 @@
-import * as Popover from "@radix-ui/react-popover";
 import { Plus, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { WindowDragBar } from "../../ui/WindowDragBar";
+import { ActionMenu } from "../../ui/ActionMenu";
 import { isMiddleClickClose, MIDDLE_MOUSE_BUTTON } from "./inspectorTabs";
 
 export interface InspectorTab<T extends string> {
@@ -42,24 +42,16 @@ export function InspectorPane<T extends string>({
   emptyState?: ReactNode;
   children: ReactNode;
 }): React.JSX.Element {
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const navRef = useRef<HTMLElement>(null);
   const scrollbarRef = useRef<HTMLDivElement>(null);
   const [scrollbar, setScrollbar] = useState({ visible: false, thumbRatio: 1, offsetRatio: 0 });
   const addControl = showAddControl && addOptions?.length && onAddTab ? (
-    <Popover.Root open={addMenuOpen} onOpenChange={setAddMenuOpen}>
-      <Popover.Trigger asChild>
-        <button className="icon-button inspector-add-tab" type="button" aria-label="打开面板" title="打开面板"><Plus size={15} /></button>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content className="inspector-add-popover" role="menu" side="bottom" align="end" sideOffset={5} collisionPadding={8}>
-          {addOptions.map((item) => {
-            const Icon = item.icon;
-            return <button key={item.id} type="button" role="menuitem" disabled={item.disabled} onClick={() => { onAddTab(item.id); setAddMenuOpen(false); }}><Icon size={13} /><span>{item.label}</span></button>;
-          })}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+    <ActionMenu className="inspector-add-popover"
+      trigger={<button className="icon-button inspector-add-tab" type="button" aria-label="打开面板" title="打开面板"><Plus size={15} /></button>}
+      items={addOptions.map(item => {
+        const Icon = item.icon;
+        return { id: item.id, label: item.label, icon: <Icon size={13} />, disabled: item.disabled, onSelect: () => onAddTab(item.id) };
+      })} />
   ) : null;
   const updateScrollbar = useCallback((): void => {
     const nav = navRef.current;

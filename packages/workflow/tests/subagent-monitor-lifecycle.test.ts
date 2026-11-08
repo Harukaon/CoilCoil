@@ -180,7 +180,7 @@ async function realChild(t: test.TestContext) {
     if (calls === 1) {
       return new Response(startResponse(1)
         + event("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "watch", name: "monitor", input: {} } })
-        + event("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command, event: "exit" }) } })
+        + event("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command, event: "exit", suspend: true }) } })
         + endResponse("tool_use"), { headers: { "Content-Type": "text/event-stream" } });
     }
     assert.equal(calls, 2, "waiting for a process must not issue polling model requests");

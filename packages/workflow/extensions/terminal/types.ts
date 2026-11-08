@@ -11,8 +11,8 @@ export const DEFAULT_READ_LIMIT = 30_000;
 export const MAX_COMPLETED_SESSIONS = 8;
 export const COMPLETED_SESSION_TTL_MS = 30 * 60_000;
 export const MAX_WAIT_TIMEOUT_MS = 30 * 60_000;
-export const DEFAULT_BLOCK_UNTIL_MS = 1_000;
-export const MAX_FOREGROUND_WAIT_MS = 1_000;
+export const DEFAULT_BLOCK_UNTIL_MS = 10_000;
+export const MAX_FOREGROUND_WAIT_MS = 10_000;
 export const DEFAULT_MONITOR_LIFETIME_MS = 5 * 60_000;
 export const MAX_MONITOR_LIFETIME_MS = 30 * 60_000;
 export const MAX_COMMAND_TIMEOUT_MS = 24 * 60 * 60_000;
@@ -36,7 +36,7 @@ export const terminalParameters = Type.Object(
     timeoutMs: Type.Optional(Type.Integer({
       minimum: 0,
       maximum: MAX_WAIT_TIMEOUT_MS,
-      description: "Short foreground wait for read/start (capped at 1000ms), or process cleanup deadline for stop. Ignored by event-driven await; never a process lifetime timeout",
+      description: "Short foreground wait for read/start (capped at 10000ms), or process cleanup deadline for stop. Ignored by event-driven await; never a process lifetime timeout",
     })),
     notifyOn: Type.Optional(StringEnum(["exit", "match", "stalled"] as const, {
       description: "For action=start, notify when the process exits, waitFor matches, or output stalls",
@@ -67,7 +67,7 @@ export const bashParameters = Type.Object(
       minimum: 0,
       maximum: MAX_FOREGROUND_WAIT_MS,
       default: DEFAULT_BLOCK_UNTIL_MS,
-      description: "Optional short foreground window, at most 1000ms; longer commands continue in the background and notify on exit",
+      description: "Optional foreground window, default and maximum 10000ms; returns as soon as the command exits. Longer commands continue in the background and notify on exit",
     })),
     timeout_ms: Type.Optional(Type.Integer({
       minimum: 1,
@@ -96,7 +96,7 @@ export type TerminalParameters = Static<typeof terminalParameters>;
 export type BashParameters = Static<typeof bashParameters>;
 export const monitorParameters = Type.Object({
   action: Type.Optional(StringEnum(["start", "wait", "stop", "list"] as const, {
-    description: "start creates a monitor (default); wait suspends for existing monitors; stop cancels one; list inspects monitors",
+    description: "start creates a monitor without suspending (default); wait suspends for existing monitors; stop cancels one; list inspects monitors",
   })),
   command: Type.Optional(Type.String({ minLength: 1, description: "Background watcher command for start; print only actionable changes, one event per line. Mutually exclusive with terminalId" })),
   terminalId: Type.Optional(Type.String({ description: "Observe an existing managed terminal without starting a new command" })),
@@ -106,7 +106,7 @@ export const monitorParameters = Type.Object({
   })),
   waitFor: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "Literal output condition for event=match; process exit also reports a result" })),
   repeat: Type.Optional(Type.Boolean({ description: "Report multiple output/match events; defaults to true for output and false otherwise" })),
-  suspend: Type.Optional(Type.Boolean({ description: "Default true: end this agent loop and resume automatically on an event. Set false only to continue independent work" })),
+  suspend: Type.Optional(Type.Boolean({ default: false, description: "For start only; defaults to false so the agent continues. Set true to suspend until an event only when no independent work remains" })),
   id: Type.Optional(Type.String({ description: "Monitor id for stop, or one monitor to wait for" })),
   ids: Type.Optional(Type.Array(Type.String(), { maxItems: 32, description: "Monitors for wait; any one event resumes the agent. Omit to wait for all currently active monitors" })),
   cwd: Type.Optional(Type.String({ description: "Working directory for a new watcher command" })),

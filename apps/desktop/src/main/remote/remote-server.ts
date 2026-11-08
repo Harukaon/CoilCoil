@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve as resolvePath } from "node:path";
@@ -50,7 +51,8 @@ export interface RemoteServerOptions {
    * tunnel lands there, and trusting it would admit the whole internet.
    */
   trustLocalNetwork(): boolean;
-  invoke(channel: string, args: unknown[]): Promise<unknown>;
+  invoke(channel: string, args: unknown[], ownerId: string): Promise<unknown>;
+  onClientDisconnected?(ownerId: string): void;
   log(level: "info" | "warn" | "error", event: string, data?: Record<string, unknown>): void;
   /** Fired whenever a controller connects or drops, so settings can show it. */
   onClientsChanged?(): void;
@@ -114,7 +116,7 @@ function send(response: ServerResponse, status: number, type: string, body: stri
 export class RemoteServer {
   private server?: Server;
   private sockets?: WebSocketServer;
-  private readonly clients = new Set<WebSocket>();
+  private readonly clients = new Map<WebSocket, string>();
   readonly auth: RemoteAuth;
 
   constructor(private readonly options: RemoteServerOptions) {
@@ -129,7 +131,8 @@ export class RemoteServer {
         else response.end();
       });
     });
-    const sockets = new WebSocketServer({ noServer: true });
+    // A 50 MiB attachment batch uses at most 70 MiB after base64 and JSON.
+    const sockets = new WebSocketServer({ noServer: true, maxPayload: 72 * 1024 * 1024 });
     server.on("upgrade", (request, socket, head) => {
       const url = new URL(request.url ?? "/", "http://localhost");
       if (url.pathname !== WS_PATH || !this.allowed(request)) {
@@ -163,20 +166,18 @@ export class RemoteServer {
     // 不互踢。非回环（手机/远端）仍一次只留一个，新连接踢掉旧的，丢了被人捡到
     // 也顶不掉正在用的那一台。
     if (!loopback) {
-      for (const previous of this.clients) {
-        this.clients.delete(previous);
+      for (const previous of this.clients.keys()) {
+        this.detach(previous);
         previous.close(DISPLACED_CODE, "displaced");
       }
     }
-    this.clients.add(client);
+    const ownerId = `remote:${randomUUID()}`;
+    this.clients.set(client, ownerId);
     this.options.log("info", "remote_client_connected", { clients: this.clients.size });
     this.options.onClientsChanged?.();
-    client.on("close", () => {
-      this.clients.delete(client);
-      this.options.log("info", "remote_client_disconnected", { clients: this.clients.size });
-      this.options.onClientsChanged?.();
-    });
+    client.on("close", () => this.detach(client));
     client.on("message", (raw) => {
+      if (!this.clients.has(client) || client.readyState !== client.OPEN) return;
       let frame: RequestFrame;
       try {
         frame = JSON.parse(String(raw)) as RequestFrame;
@@ -191,22 +192,30 @@ export class RemoteServer {
         return;
       }
       const args = Array.isArray(frame.args) ? frame.args : [];
-      void this.options.invoke(channel, args).then(
-        (value) => client.send(JSON.stringify({ id, ok: true, value })),
-        (error: unknown) => client.send(JSON.stringify({
-          id,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        })),
+      const reply = (value: unknown): void => {
+        if (this.clients.has(client) && client.readyState === client.OPEN) client.send(JSON.stringify(value));
+      };
+      void this.options.invoke(channel, args, ownerId).then(
+        (value) => reply({ id, ok: true, value }),
+        (error: unknown) => reply({ id, ok: false, error: error instanceof Error ? error.message : String(error) }),
       );
     });
+  }
+
+  private detach(client: WebSocket): void {
+    const ownerId = this.clients.get(client);
+    if (!ownerId) return;
+    this.clients.delete(client);
+    this.options.onClientDisconnected?.(ownerId);
+    this.options.log("info", "remote_client_disconnected", { clients: this.clients.size });
+    this.options.onClientsChanged?.();
   }
 
   /** Push a main-process event to every paired client watching right now. */
   broadcast(channel: string, payload: unknown): void {
     if (this.clients.size === 0) return;
     const frame = JSON.stringify({ push: channel, payload });
-    for (const client of this.clients) {
+    for (const client of this.clients.keys()) {
       if (client.readyState === client.OPEN) client.send(frame);
     }
   }
@@ -399,8 +408,10 @@ export class RemoteServer {
   }
 
   stop(): void {
-    for (const client of this.clients) client.close();
-    this.clients.clear();
+    for (const client of this.clients.keys()) {
+      this.detach(client);
+      client.close();
+    }
     this.sockets?.close();
     this.server?.close();
     this.server = undefined;

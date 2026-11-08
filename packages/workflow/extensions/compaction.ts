@@ -56,6 +56,8 @@ const FAILURE_COOLDOWN_MS = 10 * 60_000;
 type Entry = SessionBeforeCompactEvent["branchEntries"][number];
 
 export interface CompactionDetails {
+  /** Requests already durably accounted individually; this summary usage is their aggregate. */
+  componentUsageIds?: string[];
   coilcoil: {
     version: 1;
     layer: 1 | 2;
@@ -260,9 +262,13 @@ export default function compactionExtension(pi: ExtensionAPI): void {
       report(ctx, { phase: "layer2_started", reason: event.reason, model: modelName, units: units.length });
       const onProgress = (data: Record<string, unknown>): void => report(ctx, { ...data, model: modelName });
       const requestModel = nativeSummaryModel(summaryModel, auth.apiKey);
+      const componentUsageIds: string[] = [];
+      const accounting = process.env.COILCOIL_USAGE_LEDGER_FILE ? { sessionId: ctx.sessionManager.getSessionId(),
+        project: ctx.cwd, filePath: ctx.sessionManager.getSessionFile(), requestIds: componentUsageIds } : undefined;
       const prefix = summaryPrefix(cachedRequest, requestModel, event.branchEntries, Date.now(), preparation.firstKeptEntryId);
       report(ctx, { phase: "cache_prefix", eligible: Boolean(prefix), cacheRetention: prefix?.cacheRetention });
       const requestOptions = { model: requestModel, auth, signal: event.signal, onProgress,
+        accounting,
         cache: cachedRequest?.cache ?? requestCacheController(pi.events),
         stream: ctx.modelRegistry.streamSimple.bind(ctx.modelRegistry) };
       const result = await summarize({
@@ -290,7 +296,8 @@ export default function compactionExtension(pi: ExtensionAPI): void {
           tokensBefore: preparation.tokensBefore,
           estimatedTokensAfter: estimatedAfter,
           usage: result.usage,
-          details: details(2, estimatedAfter, layer1.targetTokens, { chunks: result.chunks, calls: result.calls, model: modelName }),
+          details: { ...details(2, estimatedAfter, layer1.targetTokens, { chunks: result.chunks, calls: result.calls, model: modelName }),
+            ...(componentUsageIds.length ? { componentUsageIds } : {}) },
         },
       };
     } catch (error) {

@@ -5,12 +5,11 @@ import { LoaderCircle, Play, Terminal as TerminalIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TerminalSessionSnapshot } from "../../../../shared/desktop-api";
 import { storedMonoFontStack } from "../../theme";
+import { bindTerminalTheme, currentTerminalPalette } from "../../terminalTheme";
 import { toastError } from "../../ui/toast";
 import { openTerminalSession } from "./terminalSessions";
 import { TerminalStream } from "./terminalStream";
 import "./terminal.css";
-
-const TERMINAL_BACKGROUND = "#2b2b29";
 
 function TerminalSurface({ session, stream, active }: {
   session: TerminalSessionSnapshot;
@@ -54,24 +53,12 @@ function TerminalSurface({ session, stream, active }: {
       fontSize: 12,
       lineHeight: 1.28,
       scrollback: 10_000,
-      theme: {
-        background: TERMINAL_BACKGROUND,
-        foreground: "#deded8",
-        cursor: "#deded8",
-        selectionBackground: "#57574f",
-        black: "#3a3a37",
-        red: "#d06a61",
-        green: "#7eab75",
-        yellow: "#c7a55b",
-        blue: "#7391b9",
-        magenta: "#a786ad",
-        cyan: "#6fa8a1",
-        white: "#deded8",
-      },
+      theme: { ...currentTerminalPalette().theme },
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(container);
+    const unbindTheme = bindTerminalTheme(terminal);
     // The snapshot is the tail main kept for exactly this moment. Everything
     // after it arrives as a data event and is written as it comes, so xterm
     // owns the scrollback from here on and is never reset out from under a
@@ -102,6 +89,7 @@ function TerminalSurface({ session, stream, active }: {
       observer.disconnect();
       input.dispose();
       stream.detach(sink);
+      unbindTheme();
       terminal.dispose();
       terminalRef.current = null;
       fitRef.current = null;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,12 +186,15 @@ test("rapid wait start and cancellation publish ordered synchronous updates with
   assert.equal(active.aborting, true);
 });
 
-async function realRuntime(t: test.TestContext) {
+type MonitorScenario = "explicit_suspend" | "default_continue" | "explicit_wait";
+
+async function realRuntime(t: test.TestContext, scenario: MonitorScenario = "explicit_suspend") {
   const root = mkdtempSync(join(tmpdir(), "coil-monitor-runtime-"));
   const cwd = join(root, "project"), agentDir = join(root, "agent"), workflowDir = join(root, "workflow");
   for (const path of [cwd, agentDir, workflowDir]) mkdirSync(path);
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   const releaseFile = join(root, "release-monitor");
+  const independentWorkFile = join(cwd, "independent-work.txt");
   const quote = (value: string): string => "'" + value.replace(/'/g, "'\\''") + "'";
   const watcher = 'const fs=require("node:fs"),path=require("node:path");const file=process.argv[1];'
     + 'const finish=()=>{if(fs.existsSync(file)){console.log("ready");watch.close();}};'
@@ -211,17 +214,27 @@ async function realRuntime(t: test.TestContext) {
   t.mock.method(globalThis, "fetch", async () => {
     requests++;
     const event = (type: string, value: unknown) => `event: ${type}\ndata: ${JSON.stringify(value)}\n\n`;
-    const first = requests === 1;
+    const registration = requests === 1;
+    const independentWork = scenario === "default_continue" && requests === 2;
+    const explicitWait = scenario === "explicit_wait" && requests === 2;
+    const toolCall = registration || independentWork || explicitWait;
+    const args = registration
+      ? { command, description: "watch readiness", ...(scenario === "explicit_suspend" ? { suspend: true } : {}) }
+      : independentWork
+        ? { command: `printf 'independent work complete' > ${quote(independentWorkFile)}` }
+        : { action: "wait" };
+    const text = scenario === "default_continue" && requests === 3 ? "independent work complete" : "resumed";
     return new Response(
       event("message_start", { type: "message_start", message: { id: `msg_monitor_${requests}`, role: "assistant", content: [],
         usage: { input_tokens: 10, output_tokens: 0 } } })
-      + event("content_block_start", { type: "content_block_start", index: 0, content_block: first
-        ? { type: "tool_use", id: "watch", name: "monitor", input: {} } : { type: "text", text: "" } })
-      + event("content_block_delta", { type: "content_block_delta", index: 0, delta: first
-        ? { type: "input_json_delta", partial_json: JSON.stringify({ command, description: "wait for readiness" }) }
-        : { type: "text_delta", text: "resumed" } })
+      + event("content_block_start", { type: "content_block_start", index: 0, content_block: toolCall
+        ? { type: "tool_use", id: `monitor_call_${requests}`, name: independentWork ? "bash" : "monitor", input: {} }
+        : { type: "text", text: "" } })
+      + event("content_block_delta", { type: "content_block_delta", index: 0, delta: toolCall
+        ? { type: "input_json_delta", partial_json: JSON.stringify(args) }
+        : { type: "text_delta", text } })
       + event("content_block_stop", { type: "content_block_stop", index: 0 })
-      + event("message_delta", { type: "message_delta", delta: { stop_reason: first ? "tool_use" : "end_turn" }, usage: { output_tokens: 20 } })
+      + event("message_delta", { type: "message_delta", delta: { stop_reason: toolCall ? "tool_use" : "end_turn" }, usage: { output_tokens: 20 } })
       + event("message_stop", { type: "message_stop" }), { headers: { "content-type": "text/event-stream" } });
   });
   t.after(async () => {
@@ -237,9 +250,64 @@ async function realRuntime(t: test.TestContext) {
     while (!predicate() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.ok(predicate(), "runtime reached the expected state");
   };
-  return { runtime, internal, events, waitUntil, requests: () => requests,
+  return { runtime, internal, events, waitUntil, independentWorkFile, requests: () => requests,
     release: () => writeFileSync(releaseFile, "ready") };
 }
+
+test("default monitor registration continues independent work and its later event wakes a naturally idle session without wait", {
+  timeout: 20_000,
+}, async (t) => {
+  const { runtime, internal, events, waitUntil, requests, release, independentWorkFile } = await realRuntime(t, "default_continue");
+  await runtime.prompt("Register readiness monitoring, then finish independent work");
+  await waitUntil(() => requests() === 3 && !internal.active.session.isStreaming);
+  assert.equal(readFileSync(independentWorkFile, "utf8"), "independent work complete");
+  const monitorCall = internal.active.session.messages.find((message) => message.role === "assistant"
+    && Array.isArray(message.content) && message.content.some((block) => block.type === "toolCall" && block.name === "monitor"));
+  assert.ok(monitorCall?.role === "assistant");
+  const registration = monitorCall.content.find((block) => block.type === "toolCall" && block.name === "monitor");
+  assert.ok(registration?.type === "toolCall");
+  assert.equal(Object.hasOwn(registration.arguments, "suspend"), false, "the real tool call must use the default behavior");
+  const monitorResult = internal.active.session.messages.find((message) => message.role === "toolResult" && message.toolName === "monitor");
+  assert.equal((monitorResult as { details?: { waiting?: boolean } } | undefined)?.details?.waiting, false);
+  assert.equal((await runtime.snapshot()).running, false);
+  assert.notEqual(internal.active.backgroundWait?.waiting, true);
+  assert.equal(events.some((event) => event.type === "background_wait_updated" && event.backgroundWait.waiting), false,
+    "default registration must not temporarily arm a wait or pause Goal");
+  assert.ok(internal.active.session.messages.some((message) => message.role === "assistant"
+    && Array.isArray(message.content) && message.content.some((block) => block.type === "text" && block.text === "independent work complete")));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(requests(), 3, "an idle watcher must not poll the model");
+
+  release();
+  await waitUntil(() => requests() === 4 && !internal.active.session.isStreaming);
+  assert.ok(internal.active.session.messages.some((message) => message.role === "assistant"
+    && Array.isArray(message.content) && message.content.some((block) => block.type === "text" && block.text === "resumed")));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(requests(), 4, "natural idle still receives one event-driven model turn without an explicit wait");
+  assert.equal(events.some((event) => event.type === "runtime_error"), false);
+});
+
+test("the model can register a monitor normally and explicitly wait in a later tool call", { timeout: 20_000 }, async (t) => {
+  const { runtime, internal, events, waitUntil, requests, release } = await realRuntime(t, "explicit_wait");
+  await runtime.prompt("Register a readiness monitor, inspect its registration, then wait for it");
+  await waitUntil(() => requests() === 2 && internal.active.backgroundWait?.waiting === true && !internal.active.session.isStreaming);
+  const calls = internal.active.session.messages.filter((message) => message.role === "assistant")
+    .flatMap((message) => Array.isArray(message.content) ? message.content.filter((block) => block.type === "toolCall" && block.name === "monitor") : []);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]?.type === "toolCall" && calls[1]?.type === "toolCall");
+  assert.equal(Object.hasOwn(calls[0].arguments, "suspend"), false);
+  assert.deepEqual(calls[1].arguments, { action: "wait" });
+  assert.equal((await runtime.snapshot()).running, false);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(requests(), 2, "the explicit wait stops continuation instead of producing a third response");
+
+  release();
+  await waitUntil(() => requests() === 3 && !internal.active.session.isStreaming);
+  assert.equal(internal.active.backgroundWait?.waiting, false);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(requests(), 3);
+  assert.equal(events.some((event) => event.type === "runtime_error"), false);
+});
 
 test("real runtime Stop cancels an idle monitor, prevents its later wake-up, and accepts the next user turn", {
   timeout: 20_000,
@@ -250,7 +318,7 @@ test("real runtime Stop cancels an idle monitor, prevents its later wake-up, and
   const waiting = await runtime.snapshot();
   assert.equal(waiting.running, false);
   assert.equal(waiting.backgroundWait?.waiting, true);
-  assert.equal(requests(), 1, "registering a monitor ends the model loop");
+  assert.equal(requests(), 1, "explicit suspend=true ends the model loop");
   const monitorResult = [...internal.active.session.messages].reverse().find((message) => message.role === "toolResult" && message.toolName === "monitor");
   const pid = (monitorResult as { details?: { pid?: number } } | undefined)?.details?.pid;
   assert.equal(typeof pid, "number");
@@ -309,7 +377,33 @@ test("typing /goal stop cancels the real idle watcher and prevents a later model
   assert.equal(events.some((event) => event.type === "runtime_error"), false);
 });
 
-test("a new user message starts immediately while a real monitor is waiting", { timeout: 20_000 }, async (t) => {
+test("a new user message starts immediately during monitor wait and the original result later resumes the session", { timeout: 20_000 }, async (t) => {
+  const { runtime, internal, events, waitUntil, requests, release } = await realRuntime(t);
+  await runtime.prompt("Watch readiness and wait");
+  await waitUntil(() => internal.active.backgroundWait?.waiting === true && !internal.active.session.isStreaming);
+  assert.equal(requests(), 1);
+
+  await runtime.prompt("Do independent work now");
+  await waitUntil(() => requests() === 2 && !internal.active.session.isStreaming);
+  assert.equal(internal.active.backgroundWait?.waiting, false);
+  assert.equal((await runtime.snapshot()).running, false);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(requests(), 2, "the user's message is processed before the monitored result exists");
+
+  release();
+  await waitUntil(() => requests() === 3 && !internal.active.session.isStreaming);
+  const transcript = internal.active.session.messages;
+  const userReply = transcript.findIndex((message) => message.role === "assistant" && message.responseId === "msg_monitor_2");
+  const notification = transcript.findIndex((message) => message.role === "custom" && message.customType === "terminal-notification");
+  const eventReply = transcript.findIndex((message) => message.role === "assistant" && message.responseId === "msg_monitor_3");
+  assert.ok(userReply >= 0 && notification > userReply && eventReply > notification,
+    "the original watcher keeps running while the user turn completes, then delivers its result in order");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(requests(), 3, "the original watcher resumes the conversation once after the intervening user turn");
+  assert.equal(events.some((event) => event.type === "runtime_error"), false);
+});
+
+test("a monitor remains cancellable after a new user turn releases its explicit wait", { timeout: 20_000 }, async (t) => {
   const { runtime, internal, waitUntil, requests } = await realRuntime(t);
   await runtime.prompt("Watch readiness and wait");
   await waitUntil(() => internal.active.backgroundWait?.waiting === true && !internal.active.session.isStreaming);

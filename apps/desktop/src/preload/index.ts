@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { claudeCodeAPI } from "./claude-code";
+import type { UsageSource, UsageStatisticsQuery } from "../shared/usage-statistics";
 import type { DiagnosticLogBatch, RuntimeCommand, RuntimeEvent } from "@coilcoil/runtime-protocol";
 import type { FileNode } from "@coilcoil/runtime-protocol";
 import type {
@@ -135,6 +137,10 @@ const platform = ((): DesktopPlatform => {
 })();
 
 const api: CoilCoilDesktopApi = {
+  ...claudeCodeAPI,
+  getUsageStatistics: (query?: UsageStatisticsQuery) => ipcRenderer.invoke("usage-statistics:get", query),
+  addUsageStatisticsRoot: (path: string, source?: UsageSource) => ipcRenderer.invoke("usage-statistics:add-root", path, source),
+  removeUsageStatisticsRoot: (path: string) => ipcRenderer.invoke("usage-statistics:remove-root", path),
   platform,
   appVersion: () => ipcRenderer.invoke(APP_VERSION_CHANNEL) as Promise<string>,
   homeProject: () =>

@@ -1,0 +1,59 @@
+ObjC.import('AppKit');
+ObjC.import('Foundation');
+
+function run() {
+  var input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  var request = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)));
+  var board = request.name ? $.NSPasteboard.pasteboardWithName(request.name) : $.NSPasteboard.generalPasteboard;
+  function text() {
+    var value = board.stringForType($.NSPasteboardTypeString);
+    return value.isNil() ? '' : ObjC.unwrap(value);
+  }
+  function snapshot() {
+    var before = Number(board.changeCount), result = [];
+    var items = board.pasteboardItems;
+    for (var index = 0; !items.isNil() && index < Number(items.count); index++) {
+      var item = items.objectAtIndex(index), types = item.types, entries = [];
+      for (var typeIndex = 0; typeIndex < Number(types.count); typeIndex++) {
+        var type = types.objectAtIndex(typeIndex), data = item.dataForType(type);
+        if (data.isNil()) throw new Error('A pasteboard representation could not be preserved: ' + ObjC.unwrap(type));
+        entries.push({ type: ObjC.unwrap(type), data: ObjC.unwrap(data.base64EncodedStringWithOptions(0)) });
+      }
+      result.push(entries);
+    }
+    if (Number(board.changeCount) !== before) throw new Error('Pasteboard changed during snapshot');
+    return { changeCount: before, items: result };
+  }
+  function write(items) {
+    var objects = $.NSMutableArray.alloc.init;
+    for (var index = 0; index < items.length; index++) {
+      var item = $.NSPasteboardItem.alloc.init;
+      for (var typeIndex = 0; typeIndex < items[index].length; typeIndex++) {
+        var entry = items[index][typeIndex];
+        var data = $.NSData.alloc.initWithBase64EncodedStringOptions($(entry.data), 0);
+        if (data.isNil() || !item.setDataForType(data, $(entry.type))) throw new Error('Could not prepare pasteboard representation');
+      }
+      objects.addObject(item);
+    }
+    board.clearContents;
+    if (items.length && !board.writeObjects(objects)) throw new Error('Could not restore pasteboard items');
+  }
+  if (request.operation === 'snapshot') return JSON.stringify(snapshot());
+  if (request.operation === 'observe') return JSON.stringify({ changeCount: Number(board.changeCount), text: text() });
+  if (request.operation === 'restore') {
+    // Check inside the same native operation immediately before replacing data.
+    if (Number(board.changeCount) !== request.expectedChangeCount) return JSON.stringify({ restored: false });
+    if (request.expectedItems) {
+      if (JSON.stringify(snapshot().items) !== JSON.stringify(request.expectedItems)) return JSON.stringify({ restored: false });
+    } else if (text().indexOf(request.marker) < 0) return JSON.stringify({ restored: false });
+    write(request.items);
+    return JSON.stringify({ restored: true });
+  }
+  // Named pasteboards let the helper verify multi-format preservation without
+  // touching the user's general pasteboard at all.
+  if (request.name && request.name.indexOf('coilcoil-e2e-') === 0) {
+    if (request.operation === 'replace-test-board') { write(request.items); return JSON.stringify({ written: true }); }
+    if (request.operation === 'release-test-board') { board.releaseGlobally; return JSON.stringify({ released: true }); }
+  }
+  throw new Error('Unsupported pasteboard test operation');
+}

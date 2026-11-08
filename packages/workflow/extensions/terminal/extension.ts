@@ -487,7 +487,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
       `Ordinary commands wait up to ${DEFAULT_BLOCK_UNTIL_MS}ms; if still running, they move to the background and return background_shell_id.`,
       "For known servers, watchers, monitors, or other persistent commands, set is_background=true; do not append &.",
       "block_until_ms only bounds this tool call. timeout_ms is an optional hard process lifetime that stops the process.",
-      "Use terminal await with background_shell_id to suspend until exit, or monitor with a literal readiness condition. These return immediately and resume the agent on an event; do not poll or estimate a wait duration.",
+      "Use monitor with terminalId or a literal readiness condition to receive background events while continuing independent work. When no independent work remains, use monitor wait or terminal await with background_shell_id to suspend until an event; do not poll or estimate a wait duration.",
       "A healthy long-running service may remain in the background. Stop temporary processes before finishing unless the user asks to keep them.",
     ].join(" "),
     parameters: bashParameters,

@@ -1,5 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { performance } from "node:perf_hooks";
+import { randomUUID } from "node:crypto";
+import { outputTokensPerSecond } from "./response-speed.js";
+import { recordCoilUsage } from "./usage-ledger.js";
 
 interface ResponseTiming {
   requestStartedAt: number;
@@ -11,6 +14,7 @@ interface ConversationTiming {
 }
 
 interface ResponseMetricsEntry {
+  requestId: string;
   firstTokenMs?: number;
   averageTokensPerSecond?: number;
   inputTokens: number;
@@ -89,15 +93,12 @@ export default function responseMetricsExtension(pi: ExtensionAPI): void {
     const outputTokens = event.message.usage.output;
     const firstTokenAt = current.firstTokenAt;
     const totalMs = Math.max(0, endedAt - current.requestStartedAt);
-    const generationMs = firstTokenAt === undefined
-      ? undefined
-      : Math.max(1, endedAt - firstTokenAt);
-    const averageTokensPerSecond = generationMs === undefined
-      ? undefined
-      : outputTokens / (generationMs / 1_000);
+    const firstTokenMs = firstTokenAt === undefined ? undefined : firstTokenAt - current.requestStartedAt;
+    const averageTokensPerSecond = outputTokensPerSecond(outputTokens, totalMs, firstTokenMs);
 
     const metrics: ResponseMetricsEntry = {
-      firstTokenMs: firstTokenAt === undefined ? undefined : firstTokenAt - current.requestStartedAt,
+      requestId: randomUUID(),
+      firstTokenMs,
       averageTokensPerSecond,
       inputTokens: event.message.usage.input,
       outputTokens,
@@ -112,6 +113,13 @@ export default function responseMetricsExtension(pi: ExtensionAPI): void {
     // runtime projects custom entries immediately, so request history and
     // token usage no longer wait for the complete agent/tool loop to settle.
     pi.appendEntry<ResponseMetricsEntry>(RESPONSE_METRICS_ENTRY_TYPE, metrics);
+    if (process.env.COILCOIL_USAGE_LEDGER_FILE) recordCoilUsage({
+      requestId: metrics.requestId, sessionId: ctx.sessionManager.getSessionId(),
+      timestamp: event.message.timestamp ?? metrics.timestamp, project: ctx.cwd,
+      provider: event.message.provider, model: event.message.responseModel ?? event.message.model, usage: event.message.usage,
+      filePath: ctx.sessionManager.getSessionFile(), durationMs: totalMs, firstTokenMs,
+      tokensPerSecond: averageTokensPerSecond,
+    });
 
     if (ctx.hasUI) {
       const firstToken = firstTokenAt === undefined
@@ -156,4 +164,20 @@ export default function responseMetricsExtension(pi: ExtensionAPI): void {
     conversation = undefined;
     lastResponseMetrics = undefined;
   });
+
+  const recordSummary = (entry: { id: string; timestamp: string; usage?: Parameters<typeof recordCoilUsage>[0]["usage"]; details?: unknown }, ctx: ExtensionContext) => {
+    if (!process.env.COILCOIL_USAGE_LEDGER_FILE || !entry.usage) return;
+    const details = entry.details && typeof entry.details === "object" ? entry.details as Record<string, unknown> : {};
+    if (Array.isArray(details.componentUsageIds) && details.componentUsageIds.length
+      && details.componentUsageIds.every((id) => typeof id === "string" && id.length > 0)) return;
+    const coilcoil = details.coilcoil && typeof details.coilcoil === "object" ? details.coilcoil as Record<string, unknown> : {};
+    const actual = typeof coilcoil.model === "string" && coilcoil.model.includes("/") ? coilcoil.model : undefined;
+    const split = actual?.indexOf("/") ?? -1;
+    const provider = actual ? actual.slice(0, split) : ctx.model?.provider ?? "unknown", model = actual ? actual.slice(split + 1) : ctx.model?.id ?? "unknown";
+    recordCoilUsage({ requestId: entry.id, sessionId: ctx.sessionManager.getSessionId(), timestamp: entry.timestamp,
+      project: ctx.cwd, provider, model, usage: entry.usage, filePath: ctx.sessionManager.getSessionFile(),
+      dedupKey: `coil:${entry.id}:${new Date(entry.timestamp).toISOString()}:${provider}:${model}` });
+  };
+  pi.on("session_compact", (event, ctx) => recordSummary(event.compactionEntry, ctx));
+  pi.on("session_tree", (event, ctx) => { if (event.summaryEntry) recordSummary(event.summaryEntry, ctx); });
 }

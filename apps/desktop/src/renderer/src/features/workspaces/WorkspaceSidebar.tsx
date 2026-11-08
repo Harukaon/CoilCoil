@@ -1,8 +1,11 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
   Trash2,
+  Asterisk,
+  Square,
   Archive,
   BookOpen,
+  ChartNoAxesCombined,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -35,6 +38,25 @@ import { rendererPlatform } from "../../platform";
 import { dropSidebarSection, loadSidebarSectionOrder, saveSidebarSectionOrder, SIDEBAR_SECTION_LABELS, type SidebarSection } from "./sidebarSections";
 import { collectPinnedSessions, collapsedSessionLimit, conversationStatusKind, nextExpandedSessionLimit, SESSION_EXPANSION_BATCH, summarizeWorkspaceActivity, visibleProjectSessions, workspaceActivityLabel, type ConversationStatusKind, type PinnedSessionEntry } from "./sessionList";
 import { TextField } from "../../ui/form";
+import type { ClaudeCodeAvailability, ClaudeCodeSession } from "../../../../shared/claude-code";
+import { NewConversationMenu } from "../claude-code/NewConversationMenu";
+import { toastError } from "../../ui/toast";
+
+function SessionEngineIcon({ session }: { session: SessionSummary }): React.JSX.Element | null {
+  if (session.engine !== "claude-code") return null;
+  const { processStatus } = session as ClaudeCodeSession;
+  const title = processStatus === "running"
+    ? "Claude Code · 已启动，进程仍占用资源"
+    : "Claude Code · 未启动，没有运行中的 CLI 进程";
+  return <span className="conversation-engine-icon" data-process-status={processStatus} title={title} aria-label="Claude Code"><Asterisk size={13} /></span>;
+}
+
+function SessionRemoteBadge({ session }: { session: SessionSummary }): React.JSX.Element | null {
+  const ssh = session.engine === "claude-code" ? (session as ClaudeCodeSession).ssh : undefined;
+  if (!ssh) return null;
+  return <span className="conversation-remote-badge" title={`SSH · ${ssh.hostAlias} · ${ssh.remoteCwd}`}
+    aria-label={`远程会话，SSH 主机 ${ssh.hostAlias}`}>SSH</span>;
+}
 
 export interface SessionActivityState {
   runtimeId?: string;
@@ -114,6 +136,22 @@ function ConversationMenu({ project, session, activity, projects, onStartRename,
   onArchive: () => void;
   onDelete: () => void;
 }): React.JSX.Element {
+  if (session.engine === "claude-code") {
+    const native = session as ClaudeCodeSession;
+    return <>
+      <ConversationCopyItems session={session} />
+      {native.processStatus === "running" ? <>
+        <ContextMenu.Separator className="conversation-context-separator" />
+        <ContextMenu.Item className="conversation-context-item" onSelect={() => {
+          void window.coilcoil.closeClaudeCodeSession(session.id).catch((error: unknown) => toastError(error instanceof Error ? error.message : String(error)));
+        }}><Square size={13} /><span>结束 Claude Code 进程</span></ContextMenu.Item>
+      </> : null}
+      <ContextMenu.Separator className="conversation-context-separator" />
+      <ContextMenu.Item className="conversation-context-item danger" onSelect={onDelete}>
+        <Trash2 size={13} /><span>从 Coil 移除会话</span>
+      </ContextMenu.Item>
+    </>;
+  }
   return <>
     <ContextMenu.Item
       className="conversation-context-item"
@@ -215,12 +253,14 @@ function CrossProjectSessionRow({ project, session, activity, pinned, variant, a
         ) : (
           <button className={`conversation-row ${variant}-conversation-row ${active ? "active" : ""}`} type="button" onClick={onOpen}>
             {status ? <span className="conversation-status">{status}</span> : null}
+            <SessionEngineIcon session={session} />
             <span className="conversation-title-text">{session.title}</span>
+            <SessionRemoteBadge session={session} />
             <span className="pinned-conversation-project" title={project.path}>{project.name}</span>
             <time>{relativeTime(timestamp)}</time>
           </button>
         )}
-        {!renaming ? <button className="conversation-archive-btn" type="button" title="归档" onClick={(event) => { event.stopPropagation(); onArchive(); }}><Archive size={12} /></button> : null}
+        {!renaming && session.engine !== "claude-code" ? <button className="conversation-archive-btn" type="button" title="归档" onClick={(event) => { event.stopPropagation(); onArchive(); }}><Archive size={12} /></button> : null}
       </div>
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
@@ -233,12 +273,16 @@ export function WorkspaceSidebar({
   projects,
   activeProject,
   activeSessionId,
+  activeSessionPath,
   sessionsByProject,
   sessionActivity,
   expandedProjects,
   expandedSessionLimits,
   modelLabel,
   onNewConversation,
+  onNewClaudeCodeConversation,
+  onNewClaudeCodeSshConversation,
+  claudeCodeAvailability,
   onOpenProject,
   onToggleProject,
   onShowMoreSessions,
@@ -256,6 +300,8 @@ export function WorkspaceSidebar({
   onOpenSkills,
   memoryOpen,
   onOpenMemory,
+  usageOpen,
+  onOpenUsage,
   onOpenSettings,
   onRemoveProject,
   onError,
@@ -263,12 +309,16 @@ export function WorkspaceSidebar({
   projects: ProjectSelection[];
   activeProject: ProjectSelection | null;
   activeSessionId?: string;
+  activeSessionPath?: string;
   sessionsByProject: Record<string, SessionSummary[]>;
   sessionActivity: Record<string, SessionActivityState>;
   expandedProjects: Set<string>;
   expandedSessionLimits: Record<string, number>;
   modelLabel: string;
   onNewConversation: (project?: ProjectSelection) => void;
+  onNewClaudeCodeConversation?: (project?: ProjectSelection) => void;
+  onNewClaudeCodeSshConversation?: (project?: ProjectSelection) => void;
+  claudeCodeAvailability?: ClaudeCodeAvailability;
   onOpenProject: () => void;
   onToggleProject: (path: string) => void;
   onShowMoreSessions: (path: string, limit: number) => void;
@@ -286,6 +336,8 @@ export function WorkspaceSidebar({
   onOpenSkills: () => void;
   memoryOpen: boolean;
   onOpenMemory: () => void;
+  usageOpen?: boolean;
+  onOpenUsage?: () => void;
   onOpenSettings: () => void;
   onRemoveProject: (project: ProjectSelection) => void;
   onError: (message: string) => void;
@@ -306,6 +358,7 @@ export function WorkspaceSidebar({
     | { kind: "conversation"; project: ProjectSelection; session: SessionSummary }
     | { kind: "workspace"; project: ProjectSelection; count: number }
   >();
+  const isActiveSession = (session: SessionSummary) => activeSessionPath ? session.path === activeSessionPath : session.id === activeSessionId;
   const pinnedSessions = collectPinnedSessions(projects, sessionsByProject);
   const recentSessions = collectRecentSessions(projects, sessionsByProject);
   // The limit counts unpinned rows only; see visibleRecentSessions.
@@ -411,7 +464,7 @@ export function WorkspaceSidebar({
           activity={sessionActivity[entry.session.path]}
           pinned={Boolean(entry.session.pinned)}
           variant="recent"
-          active={entry.project.path === activeProject?.path && entry.session.id === activeSessionId}
+          active={entry.project.path === activeProject?.path && isActiveSession(entry.session)}
           timestamp={new Date(entry.at).toISOString()}
           renaming={renamingTarget?.path === entry.session.path && renamingTarget.scope === "recent"}
           renameDraft={renameDraft}
@@ -502,7 +555,9 @@ export function WorkspaceSidebar({
                   ) : null}
                 </button>
                 <span className="project-row-actions">
-                  <button className="project-action" type="button" aria-label={`在 ${project.name} 中新建对话`} onClick={() => onNewConversation(project)}><Plus size={14} /></button>
+                  <NewConversationMenu label={`在 ${project.name} 中新建对话`} availability={claudeCodeAvailability}
+                    onCoil={() => onNewConversation(project)} onClaude={() => onNewClaudeCodeConversation?.(project)}
+                    onClaudeSsh={onNewClaudeCodeSshConversation ? () => onNewClaudeCodeSshConversation(project) : undefined} />
                 </span>
               </div>
             </ContextMenu.Trigger>
@@ -519,9 +574,9 @@ export function WorkspaceSidebar({
                 <ContextMenu.Item
                   className="conversation-context-item danger"
                   disabled={project.kind === "home"}
-                  onSelect={() => setPendingDelete({ kind: "workspace", project, count: allSessions.length })}
+                  onSelect={() => setPendingDelete({ kind: "workspace", project, count: allSessions.filter((session) => session.engine !== "claude-code").length })}
                 >
-                  <Trash2 size={13} /><span>删除工作区所有记录</span>
+                  <Trash2 size={13} /><span>删除工作区的 Coil 记录</span>
                 </ContextMenu.Item>
               </ContextMenu.Content>
             </ContextMenu.Portal>
@@ -536,11 +591,11 @@ export function WorkspaceSidebar({
                 const activity = sessionActivity[session.path];
                 const renaming = renamingTarget?.path === session.path && renamingTarget.scope === "project";
                 const status = conversationStatusMarker(conversationStatusKind(activity, Boolean(session.pinned)));
-                return <ContextMenu.Root key={session.id}>
+                return <ContextMenu.Root key={session.path}>
                   <ContextMenu.Trigger asChild>
                     <div className="conversation-row-wrap">
                       {renaming ? (
-                        <div className={`conversation-row renaming ${project.path === activeProject?.path && session.id === activeSessionId ? "active" : ""}`}>
+                        <div className={`conversation-row renaming ${project.path === activeProject?.path && isActiveSession(session) ? "active" : ""}`}>
                           {session.pinned ? <span className="conversation-status"><Pin size={11} strokeWidth={2} /></span> : null}
                           <TextField look="plain"
                             ref={renameRef}
@@ -562,16 +617,18 @@ export function WorkspaceSidebar({
                         </div>
                       ) : (
                         <button
-                          className={`conversation-row ${project.path === activeProject?.path && session.id === activeSessionId ? "active" : ""}`}
+                          className={`conversation-row ${project.path === activeProject?.path && isActiveSession(session) ? "active" : ""}`}
                           type="button"
                           onClick={() => onOpenConversation(project, session)}
                         >
                           {status ? <span className="conversation-status">{status}</span> : null}
+                          <SessionEngineIcon session={session} />
                           <span className="conversation-title-text">{session.title}</span>
+                          <SessionRemoteBadge session={session} />
                           <time>{relativeTime(session.updatedAt)}</time>
                         </button>
                       )}
-                      {!renaming ? (
+                      {!renaming && session.engine !== "claude-code" ? (
                         <button
                           className="conversation-archive-btn"
                           type="button"
@@ -626,13 +683,14 @@ export function WorkspaceSidebar({
       {/* 这里只保留顶部的布局高度。真正的拖动层放到侧栏内容之后，避免滚动列表里
           已经被裁掉的 no-drag 会话按钮在 Electron 的矩形清单里盖住顶部拖动区。 */}
       <div className="sidebar-drag-spacer" aria-hidden="true" />
-      {/* 三个主按钮永远是竖着一列、带文字标签的样子。工作区一多就折成一排图标的
+      {/* 主按钮永远是竖着一列、带文字标签的样子。工作区一多就折成一排图标的
           做法已经去掉：省下的那点高度换来的是「同一个按钮换了位置、也没了名字」，
           左上角看着像换了个界面。 */}
       <nav className="primary-nav">
         <button className="nav-button nav-new" type="button" title="新建对话" disabled={!activeProject} onClick={() => onNewConversation()}><MessageSquarePlus size={16} strokeWidth={1.7} /><span>新建对话</span><kbd>{primaryModifierLabel(rendererPlatform())}N</kbd></button>
         <button className={`nav-button nav-skills ${skillsOpen ? "active" : ""}`} type="button" title="技能" onClick={onOpenSkills}><Sparkles size={16} strokeWidth={1.7} /><span>技能</span></button>
         <button className={`nav-button nav-memory ${memoryOpen ? "active" : ""}`} type="button" title="记忆" onClick={onOpenMemory}><BookOpen size={16} strokeWidth={1.7} /><span>记忆</span></button>
+        <button className={`nav-button nav-usage ${usageOpen ? "active" : ""}`} type="button" title="用量统计" onClick={onOpenUsage}><ChartNoAxesCombined size={16} strokeWidth={1.7} /><span>用量统计</span></button>
       </nav>
       <section className="project-section">
         {/* No heading and no count: the pin on each row already says what these are,
@@ -646,7 +704,7 @@ export function WorkspaceSidebar({
               activity={sessionActivity[entry.session.path]}
               pinned
               variant="pinned"
-              active={entry.project.path === activeProject?.path && entry.session.id === activeSessionId}
+              active={entry.project.path === activeProject?.path && isActiveSession(entry.session)}
               timestamp={entry.session.updatedAt}
               renaming={renamingTarget?.path === entry.session.path && renamingTarget.scope === "pinned"}
               renameDraft={renameDraft}
@@ -679,13 +737,16 @@ export function WorkspaceSidebar({
       <div className="sidebar-drag window-drag-bar"><WindowDragBar className="sidebar-drag-region" /></div>
       <ConfirmDialog
         open={Boolean(pendingDelete)}
-        title={pendingDelete?.kind === "workspace" ? "删除这个工作区的所有记录？" : "删除这条对话？"}
+        title={pendingDelete?.kind === "workspace" ? "删除这个工作区的 Coil 记录？"
+          : pendingDelete?.session.engine === "claude-code" ? "从 Coil 移除这条会话？" : "删除这条对话？"}
         description={pendingDelete?.kind === "workspace"
-          ? `将永久删除「${pendingDelete.project.name}」的全部 ${pendingDelete.count} 条对话记录（含已归档的），然后把它从侧栏卸载。工作区目录里的文件不会被动。此操作不可撤销。`
-          : `将永久删除「${pendingDelete?.session.title ?? ""}」。归档只是收起来，删除是真的删掉，不可撤销。`}
+          ? `将永久删除「${pendingDelete.project.name}」的 Coil 对话记录（当前列出 ${pendingDelete.count} 条，另含已归档记录），然后把它从侧栏卸载。Claude Code 历史和工作区文件会保留。此操作不可撤销。`
+          : pendingDelete?.session.engine === "claude-code"
+            ? `将移除「${pendingDelete.session.title}」的 Coil 登记。${(pendingDelete.session as ClaudeCodeSession).processStatus === "running" ? "此会话的 Claude Code 进程也会结束。" : ""}原始 Claude Code 会话记录会保留，仍可在 Claude Code 中恢复。`
+            : `将永久删除「${pendingDelete?.session.title ?? ""}」。归档只是收起来，删除是真的删掉，不可撤销。`}
         actions={[
           {
-            label: "删除",
+            label: pendingDelete?.kind === "conversation" && pendingDelete.session.engine === "claude-code" ? "移除" : "删除",
             variant: "danger",
             onClick: () => {
               const target = pendingDelete;

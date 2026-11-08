@@ -470,6 +470,7 @@ async function main() {
       { label: "新建对话", height: 34, fontSize: "13px", iconWidth: 16 },
       { label: "技能", height: 34, fontSize: "13px", iconWidth: 16 },
       { label: "记忆", height: 34, fontSize: "13px", iconWidth: 16 },
+      { label: "用量统计", height: 34, fontSize: "13px", iconWidth: 16 },
     ]);
     // The inspector starts empty and every surface is a tab you open: the old
     // primary-nav 终端 button is gone, and no runtime tab exists up front.

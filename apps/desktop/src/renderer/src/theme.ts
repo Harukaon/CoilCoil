@@ -1,3 +1,5 @@
+import { paintTerminalTheme } from "./terminalTheme";
+
 /**
  * 全局主题：浅色、暗色，或跟随系统。
  *
@@ -413,6 +415,7 @@ function paint(mode: ThemeMode, surface: SurfaceStyle, lightTone: LightTone, dar
   // 一遍，色调改了这里不会漏掉。
   const fill = getComputedStyle(root).getPropertyValue("--shell-fill").trim();
   if (fill) void window.coilcoil?.setWindowBackground(fill);
+  paintTerminalTheme();
 }
 
 export function applyTheme(mode: ThemeMode): void {

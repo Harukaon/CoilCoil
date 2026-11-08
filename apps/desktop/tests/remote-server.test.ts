@@ -14,7 +14,8 @@ const APP_HTML = "<!doctype html>\n<html>\n  <head>\n    <title>CoilCoil</title>
 
 async function startServer(
   t: test.TestContext,
-  invoke: (channel: string, args: unknown[]) => Promise<unknown> = async () => "ok",
+  invoke: (channel: string, args: unknown[], ownerId: string) => Promise<unknown> = async () => "ok",
+  onClientDisconnected?: (ownerId: string) => void,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "coilcoil-remote-"));
   t.after(async () => rm(directory, { recursive: true, force: true }));
@@ -33,6 +34,7 @@ async function startServer(
     rendererDir,
     authFile: join(directory, "remote-devices.json"),
     invoke,
+    onClientDisconnected,
     log: () => undefined,
     trustLocalNetwork: () => true,
   });
@@ -221,6 +223,75 @@ test("loopback connections coexist without displacing each other", async (t) => 
   server.broadcast("runtime:event", { runtimeId: "r1", event: { type: "message_started" } });
   assert.equal((await pushedFirst).push, "runtime:event");
   assert.equal((await pushedSecond).push, "runtime:event");
+});
+
+test("remote terminal attachments belong to each connection and detach independently", { timeout: 5_000 }, async (t) => {
+  const detached: string[] = [];
+  let notifyDetached: (() => void) | undefined;
+  const { address, server } = await startServer(t, async (_channel, _args, ownerId) => ownerId, (ownerId) => {
+    detached.push(ownerId);
+    notifyDetached?.();
+  });
+  const { cookie } = await pair(address, server.auth.pairingCode());
+  const connect = async () => {
+    const socket = new WebSocket(`${address.replace("http", "ws")}/__remote/ws`, { headers: { cookie: cookie! } });
+    t.after(() => socket.close());
+    await new Promise((ready, failed) => { socket.once("open", ready); socket.once("error", failed); });
+    return socket;
+  };
+  const requestOwner = (socket: WebSocket): Promise<string> => new Promise((done) => {
+    socket.once("message", (raw) => done(JSON.parse(String(raw)).value));
+    socket.send(JSON.stringify({ id: "owner", channel: "claude-code:open", args: ["/fixture"] }));
+  });
+  const first = await connect();
+  const second = await connect();
+  const firstOwner = await requestOwner(first);
+  const secondOwner = await requestOwner(second);
+  assert.match(firstOwner, /^remote:[0-9a-f-]{36}$/);
+  assert.notEqual(firstOwner, secondOwner);
+  const disconnected = new Promise<void>((done) => { notifyDetached = done; });
+  first.close();
+  await disconnected;
+  assert.deepEqual(detached, [firstOwner]);
+  assert.equal(await requestOwner(second), secondOwner);
+  assert.equal(server.connectedClients(), 1);
+});
+
+test("disconnect detaches an in-flight native open before its late result is delivered", { timeout: 5_000 }, async (t) => {
+  let owner: string | undefined;
+  let opened!: () => void;
+  let finish!: () => void;
+  let disconnected!: () => void;
+  const started = new Promise<void>((done) => { opened = done; });
+  const pending = new Promise<void>((done) => { finish = done; });
+  const detached = new Promise<void>((done) => { disconnected = done; });
+  const owners: string[] = [];
+  let calls = 0;
+  const { address, server } = await startServer(t, async (_channel, _args, ownerId) => {
+    calls++;
+    owner = ownerId;
+    opened();
+    await pending;
+    return "late open result";
+  }, (ownerId) => { owners.push(ownerId); disconnected(); });
+  const { cookie } = await pair(address, server.auth.pairingCode());
+  const socket = new WebSocket(`${address.replace("http", "ws")}/__remote/ws`, { headers: { cookie: cookie! } });
+  t.after(() => socket.close());
+  await new Promise((ready, failed) => { socket.once("open", ready); socket.once("error", failed); });
+  let replies = 0;
+  socket.on("message", () => { replies++; });
+  socket.send(JSON.stringify({ id: "open", channel: "claude-code:open", args: ["/fixture"] }));
+  await started;
+  const closed = new Promise<void>((done) => { socket.once("close", () => done()); });
+  server.stop();
+  await detached;
+  assert.deepEqual(owners, [owner]);
+  assert.equal(server.connectedClients(), 0);
+  finish();
+  await closed;
+  assert.equal(calls, 1);
+  assert.equal(replies, 0);
+  assert.deepEqual(owners, [owner], "stop and socket close must not detach twice");
 });
 
 test("a tailnet or LAN peer skips the login screen, loopback never does", async (t) => {

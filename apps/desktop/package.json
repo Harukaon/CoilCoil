@@ -1,6 +1,6 @@
 {
   "name": "@coilcoil/desktop",
-  "version": "0.1.0-beta.166",
+  "version": "0.1.0-beta.166.local.20261104.3",
   "private": true,
   "description": "CoilCoil desktop Agent",
   "author": "Harukaon",
@@ -32,6 +32,8 @@
     "@tiptap/react": "^3.31.3",
     "@tiptap/starter-kit": "^3.31.3",
     "@xterm/addon-fit": "0.12.0-beta.220",
+    "@xterm/addon-unicode11": "0.9.0",
+    "@xterm/addon-webgl": "0.20.0-beta.219",
     "@xterm/xterm": "6.1.0-beta.220",
     "@xyflow/react": "^12.11.6",
     "chrome-devtools-mcp": "1.7.0",

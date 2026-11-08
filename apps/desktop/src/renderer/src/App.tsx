@@ -23,6 +23,8 @@ import { SessionRestoreController } from "./features/conversation/sessionRestore
 import { buildConversationTimeline } from "./features/conversation/buildConversationTimeline";
 import { SettingsDialog } from "./features/settings/SettingsDialog";
 import { AppView } from "./AppView";
+import { useClaudeCodeSessions } from "./features/claude-code/useClaudeCodeSessions";
+import type { ClaudeCodeSshTarget } from "../../shared/claude-code";
 import {
   conversationMessagesReducer,
   EMPTY_CONVERSATION_MESSAGES,
@@ -58,13 +60,17 @@ import {
 import { OnboardingScreen } from "./features/onboarding/OnboardingScreen";
 import { useOnboarding } from "./features/onboarding/useOnboarding";
 
-type WorkspaceSurface = "conversation" | "skills" | "memory";
+type WorkspaceSurface = "conversation" | "skills" | "memory" | "usage";
 
 export default function App(): React.JSX.Element {
   const [projects, setProjects] = useState<ProjectSelection[]>([]);
   const [project, setProject] = useState<ProjectSelection | null>(null);
   const projectRef = useRef<ProjectSelection | null>(project);
   const [sessionsByProject, setSessionsByProject] = useState<Record<string, SessionSummary[]>>({});
+  const claudeCode = useClaudeCodeSessions(projects, sessionsByProject);
+  const deactivateClaudeCode = useCallback(() => {
+    void claudeCode.deactivate().catch((error: unknown) => toastError(error instanceof Error ? error.message : String(error)));
+  }, [claudeCode.deactivate]);
   const [snapshot, setSnapshot] = useState<SessionSnapshot>();
   const [conversationMessages, dispatchConversationMessages] = useReducer(
     conversationMessagesReducer,
@@ -185,7 +191,7 @@ export default function App(): React.JSX.Element {
     }
   }, []);
 
-  const startPendingConversation = useCallback((selection: ProjectSelection): void => {
+  const prepareConversationView = useCallback((selection: ProjectSelection): void => {
     sessionRestoreRef.current?.cancel();
     setRestoringSession(false);
     selectionRequestRef.current += 1;
@@ -207,6 +213,11 @@ export default function App(): React.JSX.Element {
     shouldAutoScrollRef.current = true;
     focusComposer();
   }, [focusComposer, resetComposer]);
+
+  const startPendingConversation = useCallback((selection: ProjectSelection): void => {
+    deactivateClaudeCode();
+    prepareConversationView(selection);
+  }, [deactivateClaudeCode, prepareConversationView]);
 
   const applyRuntimeEvent = useRuntimeEventHandler({
     snapshotRef,
@@ -239,6 +250,7 @@ export default function App(): React.JSX.Element {
   }, []));
 
   const activateProject = useCallback(async (selection: ProjectSelection): Promise<void> => {
+    deactivateClaudeCode();
     sessionRestoreRef.current?.cancel();
     setRestoringSession(false);
     const requestId = ++selectionRequestRef.current;
@@ -275,7 +287,7 @@ export default function App(): React.JSX.Element {
         focusComposer();
       }
     }
-  }, [applySnapshot, focusComposer]);
+  }, [applySnapshot, focusComposer, deactivateClaudeCode]);
 
   useEffect(() => {
     document.documentElement.dataset.platform = rendererPlatform();
@@ -345,6 +357,8 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     const handler = (event: globalThis.KeyboardEvent): void => {
+      // Native CLI bindings (including Ctrl+N) belong to xterm, not the Coil composer.
+      if (event.target instanceof Element && event.target.closest(".claude-code-terminal")) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (projectRef.current) void startNewConversation();
@@ -358,9 +372,10 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener("keydown", handler);
   });
 
-  useDockBadge(sessionActivity);
+  const combinedSessionActivity = useMemo(() => ({ ...sessionActivity, ...claudeCode.activity }), [sessionActivity, claudeCode.activity]);
+  useDockBadge(combinedSessionActivity);
 
-  const activeConversation = snapshot?.session;
+  const activeConversation = claudeCode.selection?.session ?? snapshot?.session;
   const running = snapshot?.running ?? false;
   const sessionModel = snapshot?.pendingModel ?? snapshot?.model;
   const selectedModel = configuration?.models.find((model) => sessionModel
@@ -402,7 +417,33 @@ export default function App(): React.JSX.Element {
     startPendingConversation(owner);
   };
 
+  const startClaudeCodeConversation = async (owner = projectRef.current): Promise<void> => {
+    if (!owner) return;
+    if (!claudeCode.availability?.available) {
+      toastError(claudeCode.availability?.reason ?? "正在检测 Claude Code，请稍后重试。");
+      return;
+    }
+    prepareConversationView(owner);
+    setPendingProjectPath(undefined);
+    await claudeCode.open(owner.path);
+  };
+
+  const startClaudeCodeSshConversation = async (owner: ProjectSelection, ssh: ClaudeCodeSshTarget): Promise<void> => {
+    prepareConversationView(owner);
+    setPendingProjectPath(undefined);
+    const result = await claudeCode.open(owner.path, undefined, ssh);
+    if (result.status === "failed") throw new Error(result.error);
+    if (result.status === "cancelled") throw new Error("会话选择已切换，请重新启动。");
+  };
+
   const openConversation = async (owner: ProjectSelection, session: SessionSummary): Promise<void> => {
+    if (session.engine === "claude-code") {
+      prepareConversationView(owner);
+      setPendingProjectPath(undefined);
+      await claudeCode.open(owner.path, session);
+      return;
+    }
+    deactivateClaudeCode();
     shouldAutoScrollRef.current = true;
     setWorkspaceSurface("conversation");
     sessionRestoreRef.current?.cancel();
@@ -439,13 +480,19 @@ export default function App(): React.JSX.Element {
   useBubbleHandoff({ projects, sessionsByProject, openConversation, onError: toastError });
 
   const {
-    archiveConversation, deleteConversation, deleteWorkspaceData,
+    archiveConversation, deleteConversation: deleteCoilConversation, deleteWorkspaceData,
     renameConversation, pinConversation, forkConversation, moveConversation, reorderProjects,
   } = useConversationActions({
     projects, sessionsByProject, sessionActivity, projectRef, snapshotRef, snapshotCacheRef,
     runtimeSessionRef, optimisticSessionsRef, setProjects, setSessionsByProject, setSessionActivity,
     setExpandedProjects, startPendingConversation, openConversation, removeProject,
   });
+
+  const deleteConversation = useCallback(async (owner: ProjectSelection, session: SessionSummary): Promise<void> => {
+    if (session.engine !== "claude-code") return deleteCoilConversation(owner, session);
+    try { await claudeCode.remove(owner.path, session); }
+    catch (error) { toastError(error instanceof Error ? error.message : String(error)); }
+  }, [deleteCoilConversation, claudeCode.remove]);
 
   const {
     cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopSubagent, resumeSubagent,
@@ -549,8 +596,8 @@ export default function App(): React.JSX.Element {
   return (
     <AppView
       controller={{
-        projects, project, activeConversation, pendingProjectPath, sessionsByProject,
-        sessionActivity, expandedProjects, expandedSessionLimits, snapshot,
+        projects, project, activeConversation, pendingProjectPath, sessionsByProject: claudeCode.sessions,
+        sessionActivity: combinedSessionActivity, expandedProjects, expandedSessionLimits, snapshot,
         leftOpen, leftWidth, rightOpen, rightWidth, workspaceSurface, loading,
         timeline, queuedPrompts, running, activityLine, projectState, subagents,
         startingSession: startingSession || restoringSession, configuration, selectedModel, fileDragActive, timelineRef,
@@ -558,7 +605,10 @@ export default function App(): React.JSX.Element {
         shouldAutoScrollRef, composer, inspector, setExpandedProjects,
         setExpandedSessionLimits, setSessionsByProject, setWorkspaceSurface,
         setSettingsOpen, setSettingsSection, setLeftOpen, beginResize,
-        startNewConversation, openProject, removeProject, openConversation,
+        startNewConversation, startClaudeCodeConversation, startClaudeCodeSshConversation,
+        claudeCodeAvailability: claudeCode.availability, claudeCodeSelection: claudeCode.selection,
+        resumeClaudeCode: () => { const selection = claudeCode.selection; if (selection) void claudeCode.open(selection.cwd, selection.session, selection.session ? undefined : selection.ssh); },
+        deactivateClaudeCode, openProject, removeProject, openConversation,
         archiveConversation, deleteConversation, deleteWorkspaceData, renameConversation,
         pinConversation, forkConversation, moveConversation, reorderProjects,
         rewindPrompt, cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopSubagent, resumeSubagent,

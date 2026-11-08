@@ -120,3 +120,30 @@ test("a tail with no line break in reach is kept rather than thrown away", () =>
   assert.equal(trimToLineStart(`${"x".repeat(9_000)}\n尾巴`), `${"x".repeat(9_000)}\n尾巴`);
   assert.equal(trimToLineStart(`半行\n整行\n`), "整行\n");
 });
+
+test("a no-newline TUI replay never starts with the tail of an ANSI sequence", () => {
+  const buffer = new TerminalReplayBuffer(12);
+  buffer.push("discarded\x1b[");
+  buffer.push("38;2;215;119;87mOK\x1b[0m");
+  assert.equal(buffer.text(), "OK\x1b[0m");
+});
+
+test("OSC and DCS strings split across dropped chunks cannot leak as screen text", () => {
+  for (const prefix of ["\x1b]0;", "\x1bP"]) {
+    const buffer = new TerminalReplayBuffer(16);
+    buffer.push(prefix);
+    buffer.push("secret\n".repeat(10));
+    buffer.push("\x1b\\visible");
+    assert.equal(buffer.text(), "visible");
+  }
+});
+
+test("line trimming ignores newlines inside terminal control strings", () => {
+  assert.equal(trimToLineStart("\x1b]0;title\ncontinued\x07text\ncomplete"), "complete");
+});
+
+test("a replay boundary does not split an emoji surrogate pair", () => {
+  const buffer = new TerminalReplayBuffer(5);
+  buffer.push("discard😀ABCD");
+  assert.equal(buffer.text(), "ABCD");
+});

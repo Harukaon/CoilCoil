@@ -35,6 +35,7 @@ import {
   type TransparencyMode,
   type UiFont,
 } from "../../theme";
+import { applyTerminalTheme, storedTerminalTheme, terminalPalette, TERMINAL_THEME_OPTIONS } from "../../terminalTheme";
 
 type AnyTone = ToneDefinition<LightTone | DarkTone>;
 
@@ -145,6 +146,7 @@ export function AppearanceSettings(): React.JSX.Element {
   const [uiFontId, setUiFontId] = useState<UiFont>(storedUiFont);
   const [monoFontId, setMonoFontId] = useState<MonoFont>(storedMonoFont);
   const [transparency, setTransparency] = useState<TransparencyMode>(storedTransparencyMode);
+  const [terminalTheme, setTerminalTheme] = useState(storedTerminalTheme);
 
   const lightTone = LIGHT_TONES.find((tone) => tone.id === lightToneId) ?? LIGHT_TONES[0];
   const darkTone = DARK_TONES.find((tone) => tone.id === darkToneId) ?? DARK_TONES[0];
@@ -190,6 +192,29 @@ export function AppearanceSettings(): React.JSX.Element {
         <p className="appearance-hint">只影响暗色。分别拟合自 VS Code Dark Modern、Tokyo Night、Catppuccin Mocha，外加 CoilCoil 自己的暖中性。</p>
         <ToneGrid label="暗色色调" tones={DARK_TONES} active={darkToneId} surface={surface}
           onPick={(id) => { applyDarkTone(id); setDarkToneId(id); }} />
+      </section>
+
+      <section className="appearance-section">
+        <h3>终端配色</h3>
+        <p className="appearance-hint">适用于本地、SSH Claude Code 和内置终端。切换后立即生效，并保留当前会话和终端内容。</p>
+        <div className="theme-grid" role="radiogroup" aria-label="终端配色">
+          {TERMINAL_THEME_OPTIONS.map(option => {
+            const { theme } = terminalPalette(option.id, resolveThemeMode(mode) === "dark");
+            return <button key={option.id} className={`theme-card${option.id === terminalTheme ? " active" : ""}`}
+              type="button" role="radio" aria-checked={option.id === terminalTheme}
+              onClick={() => { applyTerminalTheme(option.id); setTerminalTheme(option.id); }}>
+              <span aria-hidden className="terminal-theme-preview" style={{ background: theme.background, color: theme.foreground }}>
+                <span>$ <span style={{ color: theme.green }}>claude</span></span>
+                <span><span style={{ color: theme.blue }}>src/</span> index.ts</span>
+                <span style={{ color: theme.yellow }}>› ready</span>
+              </span>
+              <span className="theme-card-copy">
+                <strong>{option.name}{option.id === terminalTheme ? <Check size={12} /> : null}</strong>
+                <small>{option.description}</small>
+              </span>
+            </button>;
+          })}
+        </div>
       </section>
 
       <section className="appearance-section">

@@ -1,0 +1,5 @@
+.action-menu-popover { z-index: 1000; display: grid; min-width: 116px; gap: 2px; padding: 4px; border: 1px solid hsl(var(--th) var(--ts) var(--l-853)); border-radius: var(--radius-xl); outline: 0; color: hsl(var(--th) var(--ts) var(--l-361)); background: hsl(var(--th) var(--ts) var(--l-1000)); box-shadow: 0 8px 22px rgb(28 28 25 / 14%); }
+.action-menu-popover > button { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border-radius: var(--radius-sm); color: inherit; background: transparent; font-size: 10px; text-align: left; cursor: pointer; }
+.action-menu-popover > button:hover:not(:disabled) { color: hsl(var(--th) var(--ts) var(--l-196)); background: hsl(var(--th) var(--ts) var(--l-922)); }
+.action-menu-popover > button:disabled { color: hsl(var(--th) var(--ts) var(--l-678)); cursor: default; }
+.action-menu-note { max-width: 240px; padding: 4px 7px; color: hsl(var(--th) var(--ts) var(--l-592)); font-size: 10px; line-height: 1.5; }

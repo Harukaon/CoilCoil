@@ -2,6 +2,57 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import responseMetricsExtension, { formatTurnDuration } from "../extensions/response-metrics.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { performance } from "node:perf_hooks";
+import { outputTokensPerSecond } from "../extensions/response-speed.ts";
+
+test("generation speed excludes first-token wait, input, and cache and rejects undersized samples", () => {
+  assert.equal(outputTokensPerSecond(300, 5_000, 2_000), 100);
+  assert.equal(outputTokensPerSecond(100, 200, 100), 1_000);
+  for (const [output, total, first] of [
+    [99, 5_000, 1_000], [10_000, 1_001, 1_000], [100, 1_000, 1_000],
+    [100, 1_000, 2_000], [100, 5_000, undefined], [100, 5_000, -1],
+    [Infinity, 5_000, 1_000], [100, NaN, 1_000], [100, 5_000, NaN],
+    [100.5, 5_000, 1_000], [Number.MAX_SAFE_INTEGER + 1, 5_000, 1_000], [100, -5_000, 1_000],
+  ] as const) assert.equal(outputTokensPerSecond(output, total, first), undefined);
+});
+
+test("one buffered response has no speed; streaming uses final usage once and restarts timing per request", (context) => {
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  const handlers = new Map<string, (event?: any, context?: any) => void>();
+  const entries: Array<{ averageTokensPerSecond?: number; firstTokenMs?: number; outputTokens: number }> = [];
+  responseMetricsExtension({
+    on(name: string, handler: (event?: any, context?: any) => void) { handlers.set(name, handler); },
+    appendEntry(_type: string, data: typeof entries[number]) { entries.push(data); },
+  } as unknown as ExtensionAPI);
+  const emit = (name: string, event?: unknown) => handlers.get(name)?.(event, { hasUI: false });
+  const delta = (type: string, output: number) => ({ assistantMessageEvent: { type, delta: "chunk", partial: { usage: { output } } } });
+  const end = { message: { role: "assistant", usage: { input: 100_000, output: 600, cacheRead: 200_000, cacheWrite: 300_000 } } };
+  emit("before_agent_start");
+  emit("before_provider_request");
+  now = 10_000;
+  emit("message_update", delta("text_delta", 600));
+  now = 10_001;
+  emit("message_end", end);
+  assert.equal(entries[0]!.averageTokensPerSecond, undefined);
+  assert.equal(entries[0]!.firstTokenMs, 10_000);
+
+  now = 20_000;
+  emit("before_provider_request");
+  now = 22_000;
+  emit("message_update", delta("thinking_delta", 100));
+  now = 23_000;
+  emit("message_update", delta("text_delta", 300));
+  now = 24_000;
+  emit("message_update", delta("toolcall_delta", 600));
+  now = 25_000;
+  emit("message_end", end);
+  emit("message_end", end);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[1]!.firstTokenMs, 2_000);
+  assert.equal(entries[1]!.outputTokens, 600);
+  assert.equal(entries[1]!.averageTokensPerSecond, 200);
+});
 
 test("conversation duration stays compact across seconds, minutes, and hours", () => {
   assert.equal(formatTurnDuration(8_680), "8.68s");

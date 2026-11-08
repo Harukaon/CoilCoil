@@ -137,14 +137,38 @@ test("terminal await ignores a 900000ms legacy timeout, suspends immediately and
   assert.doesNotMatch(JSON.stringify(h.diagnostics), /DONE|printf|sleep/, "monitor logs contain lifecycle metadata, not stdout or shell commands");
 });
 
-test("readiness wakes the agent and cancelling an attached subscription leaves its service alive", unix, async (t) => {
+for (const source of ["command", "terminal"] as const) {
+  test(`a default ${source} monitor allows independent work before an explicit wait`, unix, async (t) => {
+    const h = await harness(t);
+    await h.emit("agent_start");
+    const params = source === "command"
+      ? { command: "sleep 10", event: "exit" }
+      : { terminalId: (await h.run("bash", { command: "sleep 10", is_background: true })).details.id };
+    const started = await h.run("monitor", params);
+    assert.equal(started.terminate, undefined, "registration must not terminate the model loop");
+    assert.equal(started.details.waiting, false);
+    assert.equal(started.details.monitors[0].status, "watching");
+    assert.equal(h.transitions.some((entry) => entry.channel === BACKGROUND_WAIT_STATE_CHANNEL && entry.value.waiting), false,
+      "registration must not mark the UI or Goal as waiting");
+
+    const independent = await h.run("bash", { command: "printf 'INDEPENDENT_WORK_DONE'", block_until_ms: 1_000 });
+    assert.match(JSON.stringify(independent.content), /INDEPENDENT_WORK_DONE/);
+    const waiting = await h.run("monitor", { action: "wait", id: started.details.monitor_id });
+    assert.equal(waiting.terminate, true);
+    assert.equal(waiting.details.waiting, true);
+    assert.equal(h.transitions.filter((entry) => entry.channel === BACKGROUND_WAIT_STATE_CHANNEL).at(-1)!.value.waiting, true);
+  });
+}
+
+test("default readiness monitoring wakes without wait and cancelling an attached subscription leaves its service alive", unix, async (t) => {
   const h = await harness(t);
   const service = await h.run("bash", {
     command: "sleep 0.35; printf RE; sleep 0.05; printf 'ADY\\n'; sleep 10",
     is_background: true,
   });
   const ready = await h.run("monitor", { terminalId: service.details.id, event: "match", waitFor: "READY" });
-  assert.equal(ready.terminate, true);
+  assert.equal(ready.terminate, undefined);
+  assert.equal(ready.details.waiting, false);
   await until(() => h.messages.length > 0, "literal readiness event arrives across PTY chunks");
   assert.match(h.messages[0]!.message.content, /READY/);
   assert.equal((await h.listTerminals()).find((terminal) => terminal.id === service.details.id)!.status, "running");
@@ -161,8 +185,9 @@ test("command monitors isolate stderr and deliver complete stdout lines in multi
   const h = await harness(t);
   const result = await h.run("monitor", {
     command: "printf 'STDERR_ONLY\\n' >&2; sleep 0.4; printf FIRST; sleep 0.05; printf ' LINE\\nSECOND LINE\\n'; sleep 0.8; printf THIRD; sleep 0.4; printf ' LINE\\n'; sleep 10",
-    description: "stream meaningful changes", suspend: false,
+    description: "stream meaningful changes",
   });
+  assert.equal(result.terminate, undefined);
   assert.equal(typeof result.details.stderr_location, "string");
   await until(async () => (await readFile(result.details.stderr_location, "utf8")).includes("STDERR_ONLY"), "stderr is captured independently");
   await sleep(200);
@@ -203,7 +228,7 @@ test("the cancellation channel synchronously revokes idle waits and cleans owned
   await h.emit("session_start");
   await h.commands.get("goal").handler("complete after an external result", h.ctx);
   await h.emit("agent_start");
-  const monitor = await h.run("monitor", { command: "sleep 10; printf 'LATE\\n'", event: "output" });
+  const monitor = await h.run("monitor", { command: "sleep 10; printf 'LATE\\n'", event: "output", suspend: true });
   assert.equal(monitor.terminate, true);
   await h.emit("agent_settled", { aborted: false });
   const request = h.cancel();
@@ -234,6 +259,31 @@ test("a result available before await returns directly without a duplicate wake-
   await sleep(300);
   assert.equal(h.messages.length, 0);
 });
+
+for (const waitingElsewhere of [false, true]) {
+  test(`default start consumes an already-ready result without changing another wait (${waitingElsewhere})`, unix, async (t) => {
+    const h = await harness(t);
+    await h.emit("agent_start");
+    if (waitingElsewhere) {
+      await h.run("monitor", { command: "sleep 10", event: "exit", suspend: true });
+    }
+    const started = await h.run("bash", { command: "printf 'READY_BEFORE_REGISTRATION\\n'", is_background: true });
+    await until(() => h.entries.some((entry) => entry.customType === "coilcoil-terminal-run"
+      && entry.data.id === started.details.id && entry.data.status === "succeeded"), "short command completes before registration");
+    const waitTransitions = () => h.transitions.filter((entry) => entry.channel === BACKGROUND_WAIT_STATE_CHANNEL);
+    const previous = waitTransitions().length;
+    const result = await h.run("monitor", { terminalId: started.details.id });
+    assert.equal(result.terminate, undefined);
+    assert.equal(result.details.waiting, false);
+    assert.match(result.details.monitors[0].lastEvent.output, /READY_BEFORE_REGISTRATION/);
+    assert.match(result.details.events[0].output, /READY_BEFORE_REGISTRATION/);
+    assert.equal(waitTransitions().length, previous, "ready registration must not alter another monitor's waiting state");
+    assert.equal(waitTransitions().at(-1)?.value.waiting ?? false, waitingElsewhere);
+    await h.emit("agent_settled", { aborted: false });
+    await sleep(300);
+    assert.equal(h.messages.length, 0, "a result already returned to the agent must not trigger another model request");
+  });
+}
 
 test("failed monitor registration preserves the terminal's automatic exit notification", unix, async (t) => {
   const h = await harness(t);
@@ -382,7 +432,7 @@ test("monitor notifications and cancellation stay inside their owning session", 
 
 test("shutdown cancels an active wait and does not emit a completion wake-up", unix, async (t) => {
   const h = await harness(t);
-  const result = await h.run("monitor", { command: "sleep 10; printf 'AFTER_SHUTDOWN\\n'" });
+  const result = await h.run("monitor", { command: "sleep 10; printf 'AFTER_SHUTDOWN\\n'", suspend: true });
   assert.equal(result.terminate, true);
   await h.shutdown();
   const terminal = (await h.listTerminals()).find((entry) => entry.id === result.details.id)!;

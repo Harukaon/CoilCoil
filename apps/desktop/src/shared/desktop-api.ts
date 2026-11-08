@@ -10,6 +10,8 @@ import type {
 } from "@coilcoil/runtime-protocol";
 
 export type { ProjectSelection } from "@coilcoil/runtime-protocol";
+import type { ClaudeCodeDesktopAPI } from "./claude-code";
+import type { UsageScanRoot, UsageSource, UsageStatisticsQuery, UsageStatisticsResult } from "./usage-statistics";
 
 export type DesktopPlatform = "darwin" | "linux" | "win32";
 
@@ -440,7 +442,10 @@ export interface RemoteAccessInput {
   notes?: string;
 }
 
-export interface CoilCoilDesktopApi {
+export interface CoilCoilDesktopApi extends ClaudeCodeDesktopAPI {
+  getUsageStatistics(query?: UsageStatisticsQuery): Promise<UsageStatisticsResult>;
+  addUsageStatisticsRoot(path: string, source?: UsageSource): Promise<UsageScanRoot>;
+  removeUsageStatisticsRoot(path: string): Promise<void>;
   /**
    * Set only by the browser-side bridge a phone loads. The renderer uses it to
    * pick the phone layout, which must never be chosen from window width alone:

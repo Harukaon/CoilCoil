@@ -37,9 +37,14 @@ import {
 import type { useComposerController } from "./features/composer/useComposerController";
 import type { usePanelLayout } from "./hooks/usePanelLayout";
 import { toastError } from "./ui/toast";
+import type { ClaudeCodeAvailability, ClaudeCodeSshTarget } from "../../shared/claude-code";
+import type { ClaudeCodeSelection } from "./features/claude-code/useClaudeCodeSessions";
+import { ClaudeCodeTerminalPane } from "./features/claude-code/ClaudeCodeTerminalPane";
+import { SshClaudeCodeDialog } from "./features/claude-code/SshClaudeCodeDialog";
 import { WindowDragBar } from "./ui/WindowDragBar";
+import { UsageDashboard } from "./features/usage/UsageDashboard";
 
-type WorkspaceSurface = "conversation" | "skills" | "memory";
+type WorkspaceSurface = "conversation" | "skills" | "memory" | "usage";
 type ConversationProps = ComponentProps<typeof ConversationPane>;
 
 
@@ -85,6 +90,12 @@ export interface AppViewController {
   setLeftOpen(open: boolean): void;
   beginResize: ReturnType<typeof usePanelLayout>["beginResize"];
   startNewConversation(owner?: ProjectSelection): void;
+  startClaudeCodeConversation(owner?: ProjectSelection): Promise<void>;
+  startClaudeCodeSshConversation(owner: ProjectSelection, ssh: ClaudeCodeSshTarget): Promise<void>;
+  claudeCodeAvailability?: ClaudeCodeAvailability;
+  claudeCodeSelection?: ClaudeCodeSelection;
+  resumeClaudeCode(): void;
+  deactivateClaudeCode(): void;
   openProject(): Promise<void>;
   removeProject(owner: ProjectSelection): void;
   openConversation(owner: ProjectSelection, session: SessionSummary): Promise<void>;
@@ -122,7 +133,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
     shouldAutoScrollRef, composer, inspector, setExpandedProjects,
     setExpandedSessionLimits, setSessionsByProject, setWorkspaceSurface,
     setSettingsOpen, setSettingsSection, setPendingAgentMode, setLeftOpen, beginResize,
-    startNewConversation, openProject, removeProject, openConversation,
+    startNewConversation, startClaudeCodeConversation, startClaudeCodeSshConversation, claudeCodeAvailability, claudeCodeSelection, resumeClaudeCode, deactivateClaudeCode, openProject, removeProject, openConversation,
     archiveConversation, deleteConversation, deleteWorkspaceData,
     renameConversation, pinConversation, forkConversation,
     moveConversation, reorderProjects,
@@ -136,6 +147,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
     insertBrowserElement,
   } = composer;
   const shellRef = useRef<HTMLElement | null>(null);
+  const [sshProject, setSshProject] = useState<ProjectSelection>();
   /* A workspace pane is mounted on demand. Align the motion state in a layout
      effect, before the browser paints the newly mounted pane. A normal effect
      would leave one paint where the pane can still use the grid's static
@@ -185,12 +197,16 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
         projects={projects}
         activeProject={project}
         activeSessionId={activeConversation?.id}
+        activeSessionPath={activeConversation?.path}
         sessionsByProject={sessionsByProject}
         sessionActivity={sessionActivity}
         expandedProjects={expandedProjects}
         expandedSessionLimits={expandedSessionLimits}
-        modelLabel={snapshot?.model ? `${snapshot.model.provider}/${snapshot.model.name}` : "本地 Agent"}
+        modelLabel={claudeCodeSelection ? "Claude Code" : snapshot?.model ? `${snapshot.model.provider}/${snapshot.model.name}` : "本地 Agent"}
         onNewConversation={startNewConversation}
+        onNewClaudeCodeConversation={(owner) => { void startClaudeCodeConversation(owner); }}
+        onNewClaudeCodeSshConversation={(owner) => setSshProject(owner ?? project ?? undefined)}
+        claudeCodeAvailability={claudeCodeAvailability}
         onOpenProject={() => { void openProject(); }}
         onToggleProject={(path) => setExpandedProjects((current) => {
           const next = new Set(current);
@@ -209,13 +225,17 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
         onReorderProjects={reorderProjects}
         onRestoreSessions={(owner, sessions) => setSessionsByProject((current) => ({ ...current, [owner.path]: sessions }))}
         skillsOpen={workspaceSurface === "skills"}
-        onOpenSkills={() => { setModelMenuOpen(false); setWorkspaceSurface("skills"); }}
+        onOpenSkills={() => { deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("skills"); }}
         memoryOpen={workspaceSurface === "memory"}
-        onOpenMemory={() => { setModelMenuOpen(false); setWorkspaceSurface("memory"); }}
+        onOpenMemory={() => { deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("memory"); }}
+        usageOpen={workspaceSurface === "usage"}
+        onOpenUsage={() => { deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("usage"); }}
         onOpenSettings={() => { setSettingsSection("models"); setSettingsOpen(true); }}
         onRemoveProject={removeProject}
         onError={(message) => { if (message) toastError(message); }}
       />
+      {sshProject ? <SshClaudeCodeDialog key={sshProject.path} open workspacePath={sshProject.path}
+        onClose={() => setSshProject(undefined)} onStart={target => startClaudeCodeSshConversation(sshProject, target)} /> : null}
       {leftOpen ? <div className="panel-resizer left-resizer" role="separator" aria-label="调整左侧栏宽度" aria-orientation="vertical" onPointerDown={(event) => beginResize("left", event)} /> : null}
 
       {workspaceSurface === "skills" ? (
@@ -232,6 +252,10 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
           layoutPending={workspaceLayoutPending}
           onClose={() => { shouldAutoScrollRef.current = true; setWorkspaceSurface("conversation"); }}
         />
+      ) : workspaceSurface === "usage" ? (
+        <UsageDashboard onBack={() => setWorkspaceSurface("conversation")} />
+      ) : claudeCodeSelection ? (
+        <ClaudeCodeTerminalPane selection={claudeCodeSelection} onResume={resumeClaudeCode} />
       ) : (
         <>
           <ConversationPane
@@ -335,7 +359,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
             </button>
         </div>
       </div>
-      {workspaceSurface === "conversation" ? (
+      {workspaceSurface === "conversation" && !claudeCodeSelection ? (
         <div className="conversation-inspector-control">
           <div className="conversation-inspector-control-bar window-drag-bar">
             <WindowDragBar />

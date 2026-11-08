@@ -29,7 +29,7 @@ function gitSafetyRules(audience: "main" | "subagent"): string {
 export const COILCOIL_SUBAGENT_GIT_SAFETY = gitSafetyRules("subagent");
 
 /** Shared by the main agent and children that have the monitor tool. */
-export const COILCOIL_BACKGROUND_WAIT_STANDARDS = "- Use monitor for long-running tasks and suspend when no independent work remains; resume on events instead of polling, sleeping, or guessing timeoutMs.";
+export const COILCOIL_BACKGROUND_WAIT_STANDARDS = "- Start monitors in the background and continue independent work; use monitor wait only when no independent work remains, then resume on events instead of polling, sleeping, or guessing timeoutMs.";
 
 /**
  * Added to the system prompt of the main agent every turn, as an

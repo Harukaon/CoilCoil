@@ -5,6 +5,9 @@ import type { SummaryPrefix } from "./prefix.ts";
 import { addUsage, emptyUsage } from "./usage.ts";
 import { nativeSummaryModel } from "./model.ts";
 import type { AnthropicCacheController } from "../cache/controller.ts";
+import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import { recordCoilUsage } from "../usage-ledger.ts";
 
 /**
  * 真正发一次摘要请求（第 2 层用）。
@@ -39,6 +42,8 @@ export interface StreamRequestOptions {
   cache?: AnthropicCacheController;
   /** Use the configured provider's account/model transforms, just like the main request. */
   stream?: (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => AssistantMessageEventStream;
+  /** All chunk/retry responses share the parent's metadata, without retaining its conversation. */
+  accounting?: { sessionId: string; project: string; filePath?: string; requestIds: string[] };
   /** 发出后多久没有任何返回算卡住。 */
   firstEventMs?: number;
   /** 开始返回以后，多久没有新内容算卡住。 */
@@ -78,6 +83,7 @@ export function createStreamRequest(options: StreamRequestOptions): RequestSumma
   const progress = options.onProgress ?? (() => undefined);
 
   const once = async (system: string, prompt: string, maxTokens: number, label: string, attempt: number, signal?: AbortSignal): Promise<AssistantMessage> => {
+    const requestId = randomUUID(), startedAt = performance.now(), timestamp = Date.now();
     const controller = new AbortController();
     const outer = signal;
     const relay = (): void => controller.abort(outer?.reason);
@@ -123,6 +129,12 @@ export function createStreamRequest(options: StreamRequestOptions): RequestSumma
         arm(idleMs);
       }
       const response = await stream.result();
+      if (options.accounting && process.env.COILCOIL_USAGE_LEDGER_FILE && recordCoilUsage({
+        requestId, sessionId: options.accounting.sessionId, timestamp: response.timestamp ?? timestamp,
+        project: options.accounting.project, provider: response.provider ?? model.provider,
+        model: response.responseModel ?? response.model ?? model.id, usage: response.usage,
+        filePath: options.accounting.filePath, durationMs: Math.max(0, performance.now() - startedAt),
+      })) options.accounting.requestIds.push(requestId);
       if (stalled) throw new StalledError(`${label}：${Math.round((events ? idleMs : firstEventMs) / 1000)} 秒没有任何返回，已断开`);
       return response;
     } catch (error) {

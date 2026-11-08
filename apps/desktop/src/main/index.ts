@@ -61,6 +61,11 @@ import {
   processStartupData,
 } from "@coilcoil/diagnostics";
 import { TerminalRuntimeManager } from "./terminal-runtime";
+import { ClaudeCodeRuntimeManager } from "./claude-code-runtime";
+import { dispatchClaudeCode, registerClaudeCodeIPC } from "./claude-code-ipc";
+import { CLAUDE_CODE_CHANNELS } from "../shared/claude-code";
+import { UsageStatisticsService } from "./usage-statistics";
+import { dispatchUsageStatistics, registerUsageStatisticsIPC, USAGE_STATISTICS_CHANNELS } from "./usage-statistics-ipc";
 import { RemoteAccessController } from "./remote/remote-access";
 import {
   checkForUpdate,
@@ -82,6 +87,10 @@ if (!app.isPackaged && rendererDebugPort && /^\d{2,5}$/.test(rendererDebugPort))
 const PROJECT_SELECT_CHANNEL = "project:select";
 const PROJECT_HOME_CHANNEL = "project:home";
 const APP_VERSION_CHANNEL = "app:version";
+let usageStatistics: UsageStatisticsService | undefined;
+function globalUsageStatistics(): UsageStatisticsService {
+  return usageStatistics ??= new UsageStatisticsService({ dataDir: app.getPath("userData") });
+}
 const PICK_DIRECTORY_CHANNEL = "dialog:pick-directory";
 const WINDOW_MINIMUM_WIDTH_CHANNEL = "window:minimum-width";
 const WINDOW_GROW_WIDTH_CHANNEL = "window:grow-width";
@@ -193,6 +202,22 @@ const browserRuntimes = new Map<number, BrowserRuntimeManager>();
 const terminalRuntimes = new Map<number, TerminalRuntimeManager>();
 let primaryBrowserRuntime: BrowserRuntimeManager | undefined;
 let primaryTerminalRuntime: TerminalRuntimeManager | undefined;
+let claudeCodeRuntime: ClaudeCodeRuntimeManager | undefined;
+
+function nativeClaudeCode(): ClaudeCodeRuntimeManager {
+  return claudeCodeRuntime ??= new ClaudeCodeRuntimeManager({
+    dataDir: app.getPath("userData"),
+    log: (message, error) => diagnosticLog().error("claude-code", "runtime_error", error, { message }),
+    onSessions: (value) => publishNativeClaude(CLAUDE_CODE_CHANNELS.sessions, value),
+    onState: (value) => publishNativeClaude(CLAUDE_CODE_CHANNELS.state, value),
+    onData: (value) => publishNativeClaude(CLAUDE_CODE_CHANNELS.data, value),
+  });
+}
+
+function publishNativeClaude(channel: string, value: unknown): void {
+  for (const window of appWindows()) window.webContents.send(channel, value);
+  remoteAccess?.broadcast(channel, value);
+}
 
 function chromeDevtoolsMcpEntry(): string {
   const resolved = moduleRequire.resolve("chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js");
@@ -387,6 +412,7 @@ class RuntimeHost {
         ELECTRON_RUN_AS_NODE: "1",
         COILCOIL_AGENT_DIR: join(app.getPath("userData"), "agent"),
         COILCOIL_SESSION_DIR: join(app.getPath("userData"), "sessions"),
+        COILCOIL_USAGE_LEDGER_FILE: join(app.getPath("userData"), "usage-ledger.jsonl"),
         COILCOIL_NODE_EXEC_PATH: nodeExecutable,
         ...(primaryBrowserRuntime ? {
           COILCOIL_BROWSER_MCP_COMMAND: nodeExecutable,
@@ -599,7 +625,11 @@ function remoteController(): RemoteAccessController {
     platform: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux",
     rendererUrl: process.env.ELECTRON_RENDERER_URL,
     rendererDir: join(__dirname, "../renderer"),
-    invoke: async (channel, args) => {
+    onClientDisconnected: (ownerId) => {
+      if (!isQuitting) void claudeCodeRuntime?.deactivate(ownerId)
+        .catch((error) => diagnosticLog().error("claude-code", "remote_detach_failed", error));
+    },
+    invoke: async (channel, args, ownerId) => {
       if (channel === RUNTIME_REQUEST_CHANNEL) {
         const payload = args[0] as RuntimeRequestPayload;
         try {
@@ -612,6 +642,9 @@ function remoteController(): RemoteAccessController {
       }
       if (channel === MCP_TEST_CHANNEL) return testMcpConnection(args[0] as McpConnectionTestInput);
       if (channel === APP_VERSION_CHANNEL) return app.getVersion();
+      if (Object.values(USAGE_STATISTICS_CHANNELS).includes(channel as typeof USAGE_STATISTICS_CHANNELS[keyof typeof USAGE_STATISTICS_CHANNELS])) {
+        return dispatchUsageStatistics(globalUsageStatistics(), channel, args);
+      }
       if (channel === PROJECT_HOME_CHANNEL) return homeProject();
       if (channel === PROJECT_SELECT_CHANNEL) {
         const result = await dialog.showOpenDialog({ title: "打开项目", properties: ["openDirectory"] });
@@ -704,6 +737,7 @@ function remoteController(): RemoteAccessController {
           default: break;
         }
       }
+      if (channel.startsWith("claude-code:")) return dispatchClaudeCode(nativeClaudeCode(), channel, args, ownerId);
       if (channel === TERMINAL_GET_CHANNEL) return primaryTerminalRuntime?.state() ?? [];
       if (channel === TERMINAL_CREATE_CHANNEL) return primaryTerminalRuntime?.create(args[0] as string) ?? [];
       if (channel === TERMINAL_WRITE_CHANNEL) {
@@ -947,6 +981,13 @@ async function createWindow(): Promise<void> {
     }
     void browserRuntime.dispose().catch((error) => console.error("[browser] 关闭运行时失败", error));
     terminalRuntime.dispose();
+    // Claude processes belong to their sessions, not to the terminal view.
+    // Detach only this window; another desktop or remote view may still own
+    // the same session. Busy tasks survive until the official idle lifecycle.
+    if (!isQuitting) {
+      void claudeCodeRuntime?.deactivate(`window:${ownerWebContentsId}`)
+        .catch((error) => diagnosticLog().error("claude-code", "detach_failed", error));
+    }
   });
 
   // Diagnostic for the report that an agent driving the browser raises — and even
@@ -1086,6 +1127,8 @@ function scheduleUpdateChecks(): void {
 
 app.whenReady().then(async () => {
   const log = diagnosticLog();
+  registerClaudeCodeIPC(nativeClaudeCode);
+  registerUsageStatisticsIPC(globalUsageStatistics);
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(currentPlatform(process.platform))));
   // Not fatal on purpose: taking the whole app down over one broken operation
   // is a worse outcome than carrying on with the failure written down.
@@ -1376,13 +1419,16 @@ app.on("before-quit", (event) => {
   closeAllFilePreviews();
   const browserShutdowns = [...browserRuntimes.values()].map((browser) => browser.dispose()
     .catch((error) => diagnosticLog().error("browser", "shutdown_failed", error)));
+  const claudeShutdown = Promise.resolve(claudeCodeRuntime?.dispose())
+    .catch((error) => diagnosticLog().error("claude-code", "shutdown_failed", error));
   for (const terminal of terminalRuntimes.values()) terminal.dispose();
   browserRuntimes.clear();
   terminalRuntimes.clear();
   remoteAccess?.stop();
   remoteAccess = undefined;
   runtime.stop();
-  void Promise.all(browserShutdowns).then(() => diagnosticLog().flush()).finally(() => app.quit());
+  usageStatistics?.dispose();
+  void Promise.all([...browserShutdowns, claudeShutdown]).then(() => diagnosticLog().flush()).finally(() => app.quit());
 });
 
 app.on("window-all-closed", () => {

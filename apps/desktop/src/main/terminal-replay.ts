@@ -1,61 +1,96 @@
-/**
- * The rolling copy of a shell's output that a panel replays when it attaches.
- *
- * Only the tail is worth keeping: a shell that has been open for hours emits
- * far more than a fresh xterm needs, and the live view is fed by data events
- * anyway. Keeping that tail as `output = (output + data).slice(-LIMIT)` looks
- * innocent but rebuilds the whole half-megabyte string for every chunk the pty
- * hands over — dozens of times a second under a full-screen TUI like claude
- * code — so the tail is stored as the chunks themselves and only joined when
- * somebody actually asks for it.
- */
-
+/** A bounded raw PTY replay that never starts inside a VT control sequence. */
 export const TERMINAL_REPLAY_LIMIT = 500_000;
-
-/** How far into the tail a line break is still worth looking for. */
 const LINE_START_SEARCH = 8_192;
 
-/**
- * Drop the partial first line of a trimmed tail.
- *
- * The cut point is a character count, so it lands wherever it lands — often in
- * the middle of an escape sequence, which xterm then paints as stray letters
- * for the rest of the session. Escape sequences never span a line break, so
- * starting the replay after the first one is enough to make the tail parse.
- * A tail with no break in reach (a TUI redrawing in place) is left alone
- * rather than thrown away.
- */
-export function trimToLineStart(text: string): string {
-  const breakAt = text.indexOf("\n");
-  return breakAt === -1 || breakAt >= LINE_START_SEARCH ? text : text.slice(breakAt + 1);
+type ParseState = "ground" | "escape" | "csi" | "osc" | "osc-escape" | "string" | "string-escape";
+
+/** Track framing only; xterm remains responsible for interpreting VT commands. */
+function nextState(state: ParseState, code: number): ParseState {
+  if (code === 0x18 || code === 0x1a || code === 0x9c) return "ground"; // CAN, SUB, ST
+  if (state === "osc" || state === "osc-escape") {
+    if (code === 7 || (state === "osc-escape" && code === 0x5c)) return "ground";
+    return code === 0x1b ? "osc-escape" : "osc";
+  }
+  if (state === "string" || state === "string-escape") {
+    if (state === "string-escape" && code === 0x5c) return "ground";
+    return code === 0x1b ? "string-escape" : "string";
+  }
+  if (code === 0x1b) return "escape";
+  if (code === 0x9b) return "csi";
+  if (code === 0x9d) return "osc";
+  if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) return "string";
+  if (state === "escape") {
+    if (code === 0x5b) return "csi";
+    if (code === 0x5d) return "osc";
+    if (code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f) return "string";
+    return code >= 0x30 && code <= 0x7e ? "ground" : state;
+  }
+  if (state === "csi") return code >= 0x40 && code <= 0x7e ? "ground" : state;
+  return "ground";
 }
 
+function stateAfter(text: string, initial: ParseState, end = text.length): ParseState {
+  let state = initial;
+  for (let index = 0; index < end; index++) state = nextState(state, text.charCodeAt(index));
+  return state;
+}
+
+/** Prefer complete lines, but do not mistake a newline inside OSC/DCS for one. */
+export function trimToLineStart(text: string): string {
+  let state: ParseState = "ground";
+  for (let index = 0; index < Math.min(text.length, LINE_START_SEARCH); index++) {
+    state = nextState(state, text.charCodeAt(index));
+    if (state === "ground" && text[index] === "\n") return text.slice(index + 1);
+  }
+  return text;
+}
+
+interface Chunk { data: string; state: ParseState }
+
 export class TerminalReplayBuffer {
-  private readonly chunks: string[] = [];
-  private readonly limit: number;
+  private readonly chunks: Chunk[] = [];
   private size = 0;
+  private state: ParseState = "ground";
+  private truncated = false;
   private cached: string | undefined;
 
-  constructor(limit: number = TERMINAL_REPLAY_LIMIT) {
-    this.limit = limit;
-  }
+  constructor(private readonly limit = TERMINAL_REPLAY_LIMIT) {}
 
   push(data: string): void {
     if (!data) return;
-    this.chunks.push(data);
+    let state = this.state;
+    this.state = stateAfter(data, state);
+    // A single huge write must not keep unbounded discarded output in memory.
+    if (data.length > this.limit) {
+      this.truncated = true;
+      const offset = data.length - this.limit;
+      state = stateAfter(data, state, offset);
+      data = data.slice(offset);
+    }
+    this.chunks.push({ data, state });
     this.size += data.length;
-    // Whole chunks only: dropping characters out of the oldest one would mean
-    // rewriting it, which is the cost this buffer exists to avoid.
-    while (this.chunks.length > 1 && this.size - (this.chunks[0]?.length ?? 0) >= this.limit) {
-      this.size -= this.chunks.shift()?.length ?? 0;
+    while (this.chunks.length > 1 && this.size - this.chunks[0]!.data.length >= this.limit) {
+      this.truncated = true;
+      this.size -= this.chunks.shift()!.data.length;
     }
     this.cached = undefined;
   }
 
   text(): string {
     if (this.cached === undefined) {
-      const joined = this.chunks.join("");
-      this.cached = joined.length > this.limit ? trimToLineStart(joined.slice(-this.limit)) : joined;
+      const joined = this.chunks.map((chunk) => chunk.data).join("");
+      const minimum = Math.max(0, joined.length - this.limit);
+      let state = this.chunks[0]?.state ?? "ground";
+      let start = 0;
+      // Begin only in parser ground state. This also covers no-newline TUIs,
+      // and sequences split across PTY chunks or the rolling replay boundary.
+      for (; start < joined.length; start++) {
+        const code = joined.charCodeAt(start);
+        if (start >= minimum && state === "ground" && !(code >= 0xdc00 && code <= 0xdfff)) break;
+        state = nextState(state, code);
+      }
+      const trimmed = joined.slice(start);
+      this.cached = start > 0 || this.truncated ? trimToLineStart(trimmed) : trimmed;
     }
     return this.cached;
   }

@@ -852,6 +852,7 @@ input.upstream-model-search-input:focus-visible {
 .theme-preview-line { height: 5px; width: 62%; border-radius: var(--radius-pill); background: var(--preview-muted); opacity: .55; }
 .theme-preview-line.wide { width: 86%; background: var(--preview-text); opacity: .8; }
 .theme-preview-bubble { height: 18px; width: 74%; border: 1px solid var(--preview-border); border-radius: var(--radius-md); background: var(--preview-card); }
+.terminal-theme-preview { display: grid; height: 72px; align-content: center; gap: 3px; overflow: hidden; padding: 7px 10px; border-radius: var(--radius-xl); font: 10px/1.3 var(--font-mono); white-space: nowrap; }
 /* 字体卡片的示例。字号比正文大一点，不然中英文的差别根本看不出来；高度和
    .theme-preview 对齐，两种卡片混在一页里不会高低不齐。 */
 .font-preview { display: grid; height: 72px; align-content: center; justify-items: start; gap: 4px; overflow: hidden; padding: 7px 10px; border: 1px solid hsl(var(--th) var(--ts) var(--l-861)); border-radius: var(--radius-xl); background: hsl(var(--th) var(--ts) var(--l-1000)); }

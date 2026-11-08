@@ -1,0 +1,29 @@
+.app-shell.workspace-conversation > .shell-surface.claude-code-pane { right: 0; }
+.claude-code-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--terminal-background); color: var(--terminal-foreground); }
+.claude-code-header { display: flex; order: -1; align-items: center; gap: 10px; padding: 14px calc(24px + var(--window-controls-width)) 14px 24px; border-bottom: 1px solid color-mix(in srgb, var(--terminal-foreground) 12%, var(--terminal-background)); flex-shrink: 0; }
+.app-shell.left-collapsed .claude-code-header { padding-left: 60px; }
+[data-platform="darwin"] .app-shell.left-collapsed .claude-code-header { padding-left: 122px; }
+.claude-code-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.claude-code-header strong { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.claude-code-header small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: color-mix(in srgb, var(--terminal-foreground) 65%, var(--terminal-background)); }
+.claude-code-brand-icon, .conversation-engine-icon { color: #d59a80; flex-shrink: 0; }
+.conversation-engine-icon { display: inline-flex; align-items: center; justify-content: center; }
+.conversation-engine-icon[data-process-status="stopped"] { color: #969696; }
+.claude-ssh-form { display: grid; gap: 14px; margin-top: 18px; }
+.claude-ssh-hint { margin: 0; color: hsl(var(--th) var(--ts) var(--l-527)); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.claude-ssh-result { display: flex; align-items: center; gap: 7px; margin: 0; color: hsl(var(--th) var(--ts) var(--l-357)); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.claude-ssh-error { margin: 0; color: var(--c-red-solid); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+/* FitAddon measures this box directly, so its spacing must stay outside it. */
+.claude-code-terminal { flex: 1; min-width: 0; min-height: 0; margin: 14px 16px 10px 24px; overflow: hidden; }
+.claude-code-terminal > .xterm { height: 100%; }
+.claude-code-empty { display: flex; flex: 1; align-items: center; justify-content: center; gap: 12px; flex-direction: column; padding: 24px; font-size: 13px; }
+.claude-code-terminal-status { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; font-size: 12px; border-top: 1px solid color-mix(in srgb, var(--terminal-foreground) 12%, var(--terminal-background)); }
+.claude-code-terminal-status button, .claude-code-empty button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid color-mix(in srgb, var(--terminal-foreground) 25%, var(--terminal-background)); border-radius: 6px; padding: 6px 10px; background: transparent; color: inherit; cursor: pointer; }
+.claude-code-attachment-status { position: absolute; right: 24px; bottom: 16px; display: flex; align-items: center; gap: 7px; padding: 8px 12px; border-radius: 6px; background: var(--terminal-background); color: var(--terminal-foreground); font-size: 12px; pointer-events: none; }
+
+@media (max-width: 780px) {
+  [data-client="remote"] .app-shell.workspace-conversation > .shell-surface.claude-code-pane {
+    flex: 0 0 100%; position: relative; width: 100%; height: 100%; min-width: 0; max-width: 100%; inset: auto;
+    scroll-snap-align: start; scroll-snap-stop: always; transition: none; transform: none;
+  }
+}

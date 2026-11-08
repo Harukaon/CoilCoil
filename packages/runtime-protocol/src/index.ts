@@ -683,6 +683,8 @@ export interface SkillConfigurationSnapshot {
 }
 
 export interface SessionSummary {
+  /** Absent for the built-in Coil engine. Native CLI histories keep their own format. */
+  engine?: "claude-code";
   id: string;
   path: string;
   cwd: string;
