@@ -21,7 +21,21 @@ interface AuditEntryData {
   toolName: string;
   purpose: string;
   timestamp: number;
+  /** Set when the model left the purpose out and the runtime wrote a fallback from the arguments. */
+  auto?: true;
 }
+
+/**
+ * Which copy of a tool schema is being patched.
+ *
+ * - `payload`: the schema sent to the model. The purpose is required and bounded, so the
+ *   model is asked for it on every call exactly as before.
+ * - `local`: the schema Pi validates arguments against before any extension runs. The
+ *   purpose is only declared there, never required or bounded: a call that forgets it
+ *   (or writes 120 characters) still runs and receives a fallback, instead of failing
+ *   validation and costing a full extra model round trip.
+ */
+type PatchMode = "local" | "payload";
 
 interface SchemaMarker {
   field: string;
@@ -148,7 +162,13 @@ function setSchemaMarker(schema: JsonRecord, field: string): void {
   });
 }
 
-function patchSchema(schema: unknown, requestedField?: string): string | undefined {
+function purposeFieldSchema(mode: PatchMode): JsonRecord {
+  return mode === "payload"
+    ? { type: "string", minLength: 1, maxLength: MAX_PURPOSE_LENGTH, description: PURPOSE_DESCRIPTION }
+    : { type: "string", description: PURPOSE_DESCRIPTION };
+}
+
+function patchSchema(schema: unknown, requestedField?: string, mode: PatchMode = "local"): string | undefined {
   if (!isRecord(schema)) return undefined;
 
   const existingMarker = getSchemaMarker(schema);
@@ -172,24 +192,19 @@ function patchSchema(schema: unknown, requestedField?: string): string | undefin
 
     node.properties = {
       ...(isRecord(currentProperties) ? currentProperties : {}),
-      [field]: {
-        type: "string",
-        minLength: 1,
-        maxLength: MAX_PURPOSE_LENGTH,
-        description: PURPOSE_DESCRIPTION,
-      },
+      [field]: purposeFieldSchema(mode),
     };
 
     const required = node.required;
     if (required !== undefined && !Array.isArray(required)) return undefined;
-    node.required = [
-      ...new Set([
-        ...(Array.isArray(required)
-          ? required.filter((item): item is string => typeof item === "string")
-          : []),
-        field,
-      ]),
-    ];
+    const existingRequired = Array.isArray(required)
+      ? required.filter((item): item is string => typeof item === "string")
+      : [];
+    if (mode === "payload") {
+      node.required = [...new Set([...existingRequired, field])];
+    } else if (Array.isArray(required)) {
+      node.required = existingRequired.filter((item) => item !== field);
+    }
   }
 
   setSchemaMarker(schema, field);
@@ -202,26 +217,32 @@ function patchPayloadDescriptor(
 ): boolean {
   let changed = false;
 
-  const patchNamedSchema = (name: unknown, schema: unknown): void => {
+  // Providers build descriptors around the tool's own `parameters` object, so
+  // patching in place would write `required` back into the schema Pi validates
+  // against. The payload gets a patched copy instead; it serializes identically
+  // to the in-place patch it replaces, so cached prefixes are unaffected.
+  const patchNamedSchema = (name: unknown, holder: JsonRecord, key: string): void => {
     if (typeof name !== "string") return;
     const field = fieldsByTool.get(name);
-    if (!field) return;
-    if (patchSchema(schema, field)) changed = true;
+    const schema = holder[key];
+    if (!field || !isRecord(schema)) return;
+    const copy = JSON.parse(JSON.stringify(schema)) as JsonRecord;
+    if (patchSchema(copy, field, "payload")) {
+      holder[key] = copy;
+      changed = true;
+    }
   };
 
-  patchNamedSchema(descriptor.name, descriptor.parameters);
-  patchNamedSchema(descriptor.name, descriptor.input_schema);
-  patchNamedSchema(descriptor.name, descriptor.parametersJsonSchema);
+  patchNamedSchema(descriptor.name, descriptor, "parameters");
+  patchNamedSchema(descriptor.name, descriptor, "input_schema");
+  patchNamedSchema(descriptor.name, descriptor, "parametersJsonSchema");
 
   if (isRecord(descriptor.function)) {
-    patchNamedSchema(descriptor.function.name, descriptor.function.parameters);
+    patchNamedSchema(descriptor.function.name, descriptor.function, "parameters");
   }
 
-  if (isRecord(descriptor.toolSpec)) {
-    const inputSchema = isRecord(descriptor.toolSpec.inputSchema)
-      ? descriptor.toolSpec.inputSchema.json
-      : undefined;
-    patchNamedSchema(descriptor.toolSpec.name, inputSchema);
+  if (isRecord(descriptor.toolSpec) && isRecord(descriptor.toolSpec.inputSchema)) {
+    patchNamedSchema(descriptor.toolSpec.name, descriptor.toolSpec.inputSchema, "json");
   }
 
   const functionDeclarations = descriptor.functionDeclarations;
@@ -271,17 +292,44 @@ function patchProviderPayload(
   return changed;
 }
 
-function purposeLength(value: string): number {
-  return Array.from(value).length;
+/** One line, at most MAX_PURPOSE_LENGTH characters; anything that is not a string becomes empty. */
+export function normalizePurpose(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const singleLine = value.replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim();
+  return Array.from(singleLine).slice(0, MAX_PURPOSE_LENGTH).join("").trim();
 }
 
-function isValidPurpose(value: string): boolean {
-  const length = purposeLength(value);
-  return (
-    length >= 1 &&
-    length <= MAX_PURPOSE_LENGTH &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  );
+const FALLBACK_HINT_FIELDS = ["command", "path", "file_path", "pattern", "url", "query", "action"] as const;
+
+/**
+ * A caption for a call whose model left the purpose out: the tool name plus the
+ * argument that best says what the call touches (`bash: npm test`,
+ * `read: src/app.ts`, `mcp: brain/search`). It is recorded with `auto: true`.
+ */
+export function fallbackPurpose(toolName: string, input: Record<string, unknown>): string {
+  const server = input.server;
+  const tool = input.tool;
+  if (typeof server === "string" && server && typeof tool === "string" && tool) {
+    return normalizePurpose(`${toolName}: ${server}/${tool}`);
+  }
+  for (const key of FALLBACK_HINT_FIELDS) {
+    const value = input[key];
+    if (typeof value === "string" && value.trim()) {
+      return normalizePurpose(`${toolName}: ${value}`);
+    }
+  }
+  return normalizePurpose(toolName) || "tool";
+}
+
+/** Removes every purpose field from the arguments and returns the first value found. */
+function takePurpose(input: Record<string, unknown>, preferredField: string | undefined): unknown {
+  let value: unknown;
+  for (const field of [preferredField, ...PURPOSE_FIELDS]) {
+    if (typeof field !== "string" || !(field in input)) continue;
+    if (value === undefined) value = input[field];
+    delete input[field];
+  }
+  return value;
 }
 
 function auditEnabled(): boolean {
@@ -374,33 +422,50 @@ export default function auditPolicyExtension(pi: ExtensionAPI): void {
   pi.on("tool_call", (event, ctx) => {
     if (!auditEnabled()) return;
     const input = event.input as Record<string, unknown>;
-    const preferredField = fieldsByTool.get(event.toolName);
-    const field = [preferredField, ...PURPOSE_FIELDS].find(
-      (candidate): candidate is string =>
-        typeof candidate === "string" && candidate in input,
-    );
-    const rawPurpose = field ? input[field] : undefined;
-    const purpose = typeof rawPurpose === "string" ? rawPurpose.trim() : "";
-
-    if (!isValidPurpose(purpose)) {
-      return {
-        block: true,
-        reason: `工具调用必须提供 1 至 ${MAX_PURPOSE_LENGTH} 字、单行且具体的目的描述；请修正后重试。`,
-      };
-    }
-
+    // The field is stripped before the tool runs either way. A missing, empty or
+    // over-long purpose never blocks the call: the model is still asked for it
+    // in the schema and the policy, but rejecting the call made it resend the
+    // whole context for nothing (827 such retries in the Aug–Nov session logs).
+    const given = normalizePurpose(takePurpose(input, fieldsByTool.get(event.toolName)));
     const auditEntry: AuditEntryData = {
       toolCallId: event.toolCallId,
       toolName: event.toolName,
-      purpose,
+      purpose: given || fallbackPurpose(event.toolName, input),
       timestamp: Date.now(),
+      ...(given ? {} : { auto: true as const }),
     };
     const sessionId = ctx.sessionManager.getSessionId();
     setActiveScope(sessionId);
     rememberPurpose(sessionId, auditEntry);
     pi.appendEntry<AuditEntryData>(AUDIT_ENTRY_TYPE, auditEntry);
+    return undefined;
+  });
+}
 
-    if (field) delete input[field];
+/**
+ * Subagent sessions run without the audit extension, yet their models still send
+ * `purpose`: the built-in tools share schema objects with the parent session, so
+ * they advertise the field, and the model carries the habit over to every tool.
+ * A tool whose schema forbids extra properties (the terminal extension's `bash`)
+ * then failed validation — 123 times in the Aug–Nov logs. This extension only
+ * declares the field on every tool and strips it before execution. It records
+ * nothing, adds nothing to the prompt and never touches the process-wide
+ * purpose registry or active scope, which belong to top-level sessions.
+ */
+export function purposeToleranceExtension(pi: ExtensionAPI): void {
+  const fieldsByTool = new Map<string, string>();
+  const declare = (): void => {
+    if (!auditEnabled()) return;
+    for (const tool of pi.getAllTools()) {
+      const field = patchSchema(tool.parameters);
+      if (field) fieldsByTool.set(tool.name, field);
+    }
+  };
+  pi.on("session_start", declare);
+  pi.on("turn_start", declare);
+  pi.on("before_agent_start", declare);
+  pi.on("tool_call", (event) => {
+    takePurpose(event.input as Record<string, unknown>, fieldsByTool.get(event.toolName));
     return undefined;
   });
 }

@@ -14,6 +14,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { purposeToleranceExtension } from "../audit-policy.ts";
 import { installMemoryWritePolicy } from "../memory-jottings.ts";
 import { WORKFLOW_DIAGNOSTIC_PUBLISHER_REQUEST, workflowDiagnosticLog } from "../diagnostic-channel.ts";
 import { requestDiagnosticExtension } from "../request-diagnostics.ts";
@@ -228,6 +229,7 @@ async function buildChildSession(options: {
   const tools = childToolsForPlatform(options.tools ?? DEFAULT_CHILD_TOOLS);
   const promptAdditions = childPromptAdditions(tools, options.systemPrompt);
   const extensionFactories: InlineExtension[] = childToolExtensions(tools);
+  extensionFactories.push({ name: "coilcoil-subagent-purpose-tolerance", hidden: true, factory: purposeToleranceExtension });
   extensionFactories.push(requestDiagnosticExtension(diagnostic, { role: "subagent", parentSessionId: options.parentSessionId }));
   extensionFactories.push({ name: "coilcoil-subagent-memory-policy", hidden: true,
     factory: (pi) => installMemoryWritePolicy(pi, { ...process.env, PI_CODING_AGENT_DIR: options.agentDir }, true) });
