@@ -26,6 +26,7 @@ import { credentialKey, type McpCredentialStore } from "./credential-store.js";
 import type { McpDiagnosticContext, McpDiagnosticLogger } from "./diagnostic.js";
 import { diagnoseMcpCall } from "./call-diagnostics.js";
 import { launchFor, type EnvironmentSource } from "./definition.js";
+import { autoRetryDelay, isCredentialRejection } from "./retry-policy.js";
 
 export interface McpManagerOptions {
   /** Re-read on every status call: the panel edits this file while we run. */
@@ -175,6 +176,8 @@ export class McpManager {
   private readonly connections = new Map<string, McpConnection>();
   private readonly definitions = new Map<string, McpServerConfiguration>();
   private readonly failedAt = new Map<string, number>();
+  /** Consecutive failed attempts per server, for the automatic-retry backoff. */
+  private readonly failureStreak = new Map<string, number>();
   /** When each connection was last actually used, for the idle sweep. */
   private readonly lastUsedAt = new Map<string, number>();
   private readonly activeCalls = new WeakMap<McpConnection, number>();
@@ -222,8 +225,61 @@ export class McpManager {
     const connection = this.connections.get(name);
     this.connections.delete(name);
     this.failedAt.delete(name);
+    this.failureStreak.delete(name);
     this.lastUsedAt.delete(name);
     await connection?.close();
+  }
+
+  private recordOutcome(name: string, outcome: McpConnectionStatus): void {
+    if (outcome === "failed") {
+      this.failedAt.set(name, Date.now());
+      this.failureStreak.set(name, (this.failureStreak.get(name) ?? 0) + 1);
+    } else {
+      this.failedAt.delete(name);
+      this.failureStreak.delete(name);
+    }
+  }
+
+  /**
+   * Why an automatic connect must not reach the server right now, if it must not.
+   *
+   * Automatic means nobody asked for this server specifically: the startup
+   * warm-up, a session loading direct tools, the Agent listing or calling a
+   * tool. The explicit paths (`connect`, `startAuth`, `finishAuth`) never come
+   * through here. See retry-policy.ts for the two rules and the logs behind them.
+   */
+  private automaticHold(name: string): { status: McpConnectionStatus; reason: string } | undefined {
+    const connection = this.connections.get(name);
+    if (!connection) return undefined;
+    const reauthorize = "需要在设置里重新「认证」；在那之前不会自动重连。";
+    if (connection.status === "needs-auth") {
+      return { status: "needs-auth", reason: `MCP Server「${name}」的授权已失效，${reauthorize}` };
+    }
+    if (connection.status !== "failed") return undefined;
+    const failure = connection.failure ?? `MCP Server「${name}」连不上。`;
+    if (isCredentialRejection(connection.failureHttpStatus)) {
+      return { status: "failed", reason: `${failure}\n服务器拒绝了当前凭据（HTTP ${connection.failureHttpStatus}），${reauthorize}` };
+    }
+    const failedAt = this.failedAt.get(name);
+    if (failedAt === undefined) return undefined;
+    const remainingMs = failedAt + autoRetryDelay(this.failureStreak.get(name) ?? 1) - Date.now();
+    if (remainingMs <= 0) return undefined;
+    return {
+      status: "failed",
+      reason: `${failure}\n（${Math.ceil(remainingMs / 1000)} 秒后会自动再试；在设置里点「检查状态」可以立即重试。）`,
+    };
+  }
+
+  /** The automatic counterpart of `connect`: honours the hold, records what happened. */
+  private async connectAutomatically(name: string): Promise<{ status: McpConnectionStatus; reason?: string }> {
+    const hold = this.automaticHold(name);
+    if (hold) {
+      this.options.diagnostic?.("info", "mcp_connect_held", { server: name, status: hold.status });
+      return hold;
+    }
+    const status = await this.openConnection(name);
+    this.recordOutcome(name, status);
+    return { status };
   }
 
   /**
@@ -265,7 +321,7 @@ export class McpManager {
     await mapLimited(wantsDirect, CONNECT_CONCURRENCY, async (definition) => {
       const wanted = Array.isArray(definition.directTools) ? new Set(definition.directTools) : undefined;
       const connection = this.connectionFor(definition.name);
-      if (connection.status !== "connected" && await this.openConnection(definition.name) !== "connected") return;
+      if (connection.status !== "connected" && (await this.connectAutomatically(definition.name)).status !== "connected") return;
       for (const tool of connection.tools) {
         if (wanted && !wanted.has(tool.name)) continue;
         listed.push({ server: definition.name, tool });
@@ -404,9 +460,7 @@ export class McpManager {
     const definition = this.definitions.get(name);
     if (!definition) throw new Error(`没有找到 MCP Server「${name}」。`);
     if (definition.disabled) return this.statusFor(definition);
-    const outcome = await this.openConnection(name);
-    if (outcome === "failed") this.failedAt.set(name, Date.now());
-    else this.failedAt.delete(name);
+    this.recordOutcome(name, await this.openConnection(name));
     this.lastUsedAt.set(name, Date.now());
     this.startIdleSweep();
     return this.statusFor(definition);
@@ -550,9 +604,7 @@ export class McpManager {
     if (!definition) throw new Error(`没有找到 MCP Server「${name}」。`);
     const connection = this.connectionFor(name);
     try {
-      const outcome = await connection.finishAuth(code);
-      if (outcome === "failed") this.failedAt.set(name, Date.now());
-      else this.failedAt.delete(name);
+      this.recordOutcome(name, await connection.finishAuth(code));
     } finally {
       this.flows.delete(name);
     }
@@ -647,11 +699,11 @@ export class McpManager {
     if (definition.disabled) return { tools: [], status: "disabled" };
     if (this.sessionDisabled.has(name)) throw new Error(`MCP Server「${name}」已在当前会话停用。`);
     const connection = this.connectionFor(name);
-    const status = connection.status === "connected" ? "connected" : await this.openConnection(name);
-    if (status !== "connected") {
-      if (status === "failed") this.failedAt.set(name, Date.now());
-      return { tools: [], status, failure: connection.failure };
+    if (connection.status !== "connected") {
+      const { status, reason } = await this.connectAutomatically(name);
+      if (status !== "connected") return { tools: [], status, failure: reason ?? connection.failure };
     }
+    const status = "connected" as const;
     this.lastUsedAt.set(name, Date.now());
     this.startIdleSweep();
     return { tools: connection.tools, status };
@@ -682,6 +734,12 @@ export class McpManager {
     // pageId 自愈："1" → 1，只动浏览器类 server，不碰别的 server 的同名参数。
     const resolvedArgs = server === "coilcoil-browser" ? coercePageId(args) : args;
     const connection = this.connectionFor(server);
+    if (connection.status !== "connected") {
+      const { status, reason } = await this.connectAutomatically(server);
+      if (status !== "connected") {
+        throw new Error(reason ?? connection.failure ?? `MCP Server「${server}」当前${status === "needs-auth" ? "需要认证" : "连不上"}。`);
+      }
+    }
     this.activeCalls.set(connection, (this.activeCalls.get(connection) ?? 0) + 1);
     try {
       return await connection.callTool(resolvedTool, resolvedArgs, signal);
@@ -711,7 +769,11 @@ export class McpManager {
     await mapLimited(
       this.availableDefinitions(),
       CONNECT_CONCURRENCY,
-      async (definition) => { await this.connect(definition.name); },
+      async (definition) => {
+        await this.connectAutomatically(definition.name);
+        this.lastUsedAt.set(definition.name, Date.now());
+        this.startIdleSweep();
+      },
     );
   }
 

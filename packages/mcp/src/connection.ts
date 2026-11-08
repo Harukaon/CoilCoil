@@ -26,6 +26,7 @@ import { launchFor, type EnvironmentSource } from "./definition.js";
 import type { McpCredentialStore } from "./credential-store.js";
 import type { McpDiagnosticLogger } from "./diagnostic.js";
 import { McpOAuthProvider } from "./oauth-provider.js";
+import { SseReconnectBackoff, waitUnlessAborted } from "./retry-policy.js";
 
 /**
  * Deliberately the same words the runtime protocol already speaks, so nothing
@@ -202,6 +203,8 @@ export class McpConnection {
   private inFlight?: Promise<McpConnectionStatus>;
   /** Closing invalidates any handshake or discovery still awaiting a response. */
   private generation = 0;
+  /** Kept across reconnects: a server whose stream keeps dying keeps its wait. */
+  private readonly sseBackoff = new SseReconnectBackoff();
 
   constructor(private readonly options: McpConnectionOptions) {}
 
@@ -250,6 +253,16 @@ export class McpConnection {
           : url.toString() === serverUrl
             ? "mcp"
             : "oauth-discovery";
+      // A GET to the server address is only ever the standalone SSE stream.
+      const sseStream = requestKind === "mcp" && (init?.method ?? "GET").toUpperCase() === "GET";
+      if (sseStream) {
+        const delay = this.sseBackoff.next(Date.now());
+        if (delay > 0) {
+          this.diagnostic("info", "mcp_sse_backoff", { delayMs: delay });
+          await waitUnlessAborted(delay, init?.signal);
+        }
+        this.sseBackoff.started(Date.now());
+      }
       const refreshBody = init?.body instanceof URLSearchParams
         ? init.body
         : typeof init?.body === "string" ? new URLSearchParams(init.body) : undefined;
@@ -260,9 +273,16 @@ export class McpConnection {
         || requestKind === "token-exchange"
         || !response.ok;
       if (!shouldInspect) return response;
+      // 405 to the SSE GET is how a server says it has no standalone stream; the
+      // SDK expects it. Logged as an OAuth failure it was ~1,400 lines a week of
+      // nothing wrong.
+      if (sseStream && response.status === 405) return response;
 
       const body = safeOAuthBody((await response.clone().text()).slice(0, 4096));
-      this.diagnostic(response.ok ? "info" : "warn", response.ok ? "oauth_request_succeeded" : "oauth_request_failed", {
+      const event = response.ok
+        ? "oauth_request_succeeded"
+        : requestKind === "mcp" ? "mcp_request_failed" : "oauth_request_failed";
+      this.diagnostic(response.ok ? "info" : "warn", event, {
         requestKind,
         status: response.status,
         hasWwwAuthenticate: Boolean(response.headers.get("www-authenticate")),
