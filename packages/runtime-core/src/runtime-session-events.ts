@@ -1,6 +1,4 @@
-import {
-  type AgentSessionEvent,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
   type PromptImage,
   type PromptDocument,
