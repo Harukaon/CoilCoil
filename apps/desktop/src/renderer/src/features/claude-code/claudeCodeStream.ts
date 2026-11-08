@@ -1,6 +1,6 @@
 import type { ClaudeCodeDataEvent, ClaudeCodeTerminalSnapshot } from "../../../../shared/claude-code";
 
-interface Target { write(data: string, replay?: boolean): void; reset(): void }
+interface Target { write(data: string, replay?: boolean): void; reset(cols?: number, rows?: number): void }
 
 /** Snapshots cover sequence <= N; only later chunks may be replayed after them. */
 export class ClaudeCodeStream {
@@ -10,14 +10,14 @@ export class ClaudeCodeStream {
   private readonly pending = new Map<string, Map<number, string>>();
   constructor(private readonly target: Target, private readonly resync: () => void) {}
 
-  snapshot(snapshot: Pick<ClaudeCodeTerminalSnapshot, "generation" | "sequence" | "output">): void {
+  snapshot(snapshot: Pick<ClaudeCodeTerminalSnapshot, "generation" | "sequence" | "output"> & Partial<Pick<ClaudeCodeTerminalSnapshot, "cols" | "rows">>): void {
     if (this.retired.has(snapshot.generation)) return;
     if (this.generation === snapshot.generation && snapshot.sequence <= this.sequence) return;
     if (this.generation !== snapshot.generation) {
       if (this.generation) { this.retired.add(this.generation); this.pending.delete(this.generation); }
       this.generation = snapshot.generation;
     }
-    this.target.reset();
+    this.target.reset(snapshot.cols, snapshot.rows);
     this.target.write(snapshot.output, true);
     this.sequence = snapshot.sequence;
     const pending = this.pending.get(snapshot.generation);

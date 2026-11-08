@@ -88,16 +88,37 @@ function NativeTerminal({ sessionId, onResume }: { sessionId: string; onResume()
         if (!active || revision !== stateRevision) return;
         if (!current) { setError("终端已关闭，可继续此会话。"); return; }
         terminalGeneration = current.generation;
-        stream.snapshot(current);
+        applySnapshot(current);
         setSnapshot(current);
       }).catch(report).finally(() => { fetching = false; });
     };
     const stream = new ClaudeCodeStream(claudeCodeTerminalTarget(terminal, clipboard), refresh);
+    /**
+     * Replay at the PTY's own size and fit only after xterm has parsed it.
+     *
+     * A remounted pane starts at xterm's default 80x24, and the snapshot request
+     * raced the first fit. When the snapshot won, Claude's frames were replayed
+     * narrower than they were drawn, its full-width input-box rules wrapped, and
+     * its relative cursor moves erased the wrong rows: one rule or both went
+     * missing until the next remount. VS Code replays the same way
+     * (basePty.handleReplay forces the recorded size, then lets layout refit).
+     */
+    let replaying = false;
+    const applySnapshot = (current: ClaudeCodeTerminalSnapshot) => {
+      replaying = true;
+      stream.snapshot(current);
+      // The PTY already has this size; fitting only resizes it if the pane differs.
+      size = `${current.cols}:${current.rows}`;
+      terminal.write("", () => {
+        replaying = false;
+        if (active) resize();
+      });
+    };
     const unsubscribeState = window.coilcoil.onClaudeCodeTerminalState((current) => {
       if (!active || current.session.id !== sessionId) return;
       stateRevision += 1;
       terminalGeneration = current.generation;
-      stream.snapshot(current);
+      applySnapshot(current);
       setSnapshot(current);
     });
     const unsubscribeData = window.coilcoil.onClaudeCodeTerminalData((event) => {
@@ -114,7 +135,8 @@ function NativeTerminal({ sessionId, onResume }: { sessionId: string; onResume()
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         frame = undefined;
-        if (!active || !container.current || container.current.clientWidth < 20 || container.current.clientHeight < 20) return;
+        // A replay still being parsed must keep its own size; its write callback fits afterwards.
+        if (replaying || !active || !container.current || container.current.clientWidth < 20 || container.current.clientHeight < 20) return;
         fit.fit();
         const next = `${terminal.cols}:${terminal.rows}`;
         if (next !== size) {

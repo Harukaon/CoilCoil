@@ -46,13 +46,20 @@ export function claudeCodeTerminalKeyHandler(input: TerminalInput): (event: Term
   };
 }
 
-/** Cancel partial VT commands, then queue RIS beside xterm's asynchronous writes. */
+/**
+ * Cancel partial VT commands, then queue RIS beside xterm's asynchronous writes.
+ * A reset for a replay first takes the size the replay was drawn at.
+ */
 export function claudeCodeTerminalTarget(
-  terminal: { write(data: string): void },
+  terminal: { write(data: string): void; resize?(cols: number, rows: number): void },
   clipboard?: { write(data: string, replay?: boolean): void; reset(): void },
-): { write(data: string, replay?: boolean): void; reset(): void } {
+): { write(data: string, replay?: boolean): void; reset(cols?: number, rows?: number): void } {
   return {
     write: (data, replay) => { clipboard?.write(data, replay); terminal.write(data); },
-    reset: () => { clipboard?.reset(); terminal.write("\x18\x1bc"); },
+    reset: (cols, rows) => {
+      clipboard?.reset();
+      if (cols && rows) terminal.resize?.(cols, rows);
+      terminal.write("\x18\x1bc");
+    },
   };
 }

@@ -145,6 +145,17 @@ test("new native sessions preserve CLI interaction, replay and generation-scoped
   assert.deepEqual(f.launches[0]!.pty.sizes, [[120, 40]]);
 });
 
+test("snapshots carry the PTY size their replay was drawn at", async (context) => {
+  const f = await fixture(context);
+  const opened = await f.manager.open(f.directory);
+  assert.deepEqual([opened.cols, opened.rows], [100, 30], "the size the PTY was spawned at");
+  assert.deepEqual(f.launches[0]!.pty.sizes, []);
+  f.manager.resize(opened.session.id, 132.7, 2);
+  const current = f.manager.get(opened.session.id)!;
+  assert.deepEqual([current.cols, current.rows], [132, 4], "the clamped size actually given to the PTY");
+  assert.deepEqual(f.launches[0]!.pty.sizes, [[132, 4]]);
+});
+
 test("native deletion finalizes its real run window and retains usage outside the session registry", async (context) => {
   const f = await fixture(context), opened = await f.manager.open(f.directory);
   const project = claudeCodeProjectDirectory(join(f.directory, ".claude"), f.directory), path = join(project, `${opened.session.id}.jsonl`);

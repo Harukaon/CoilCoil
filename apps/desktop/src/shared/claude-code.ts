@@ -55,6 +55,9 @@ export interface ClaudeCodeTerminalSnapshot {
   session: ClaudeCodeSession;
   generation: string;
   output: string;
+  /** The PTY size `output` was drawn at; a viewer replays at exactly this size, then fits. */
+  cols: number;
+  rows: number;
   sequence: number;
   status: "running" | "exited";
   exitCode?: number;

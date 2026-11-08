@@ -51,6 +51,13 @@ interface RuntimeRecord {
   generation: string;
   pty: Pty;
   replay: TerminalReplayBuffer;
+  /**
+   * The PTY's current size. The replay was drawn at it, so a viewer must replay
+   * at exactly this size: Claude redraws its input box with relative cursor
+   * moves, and at any other width its full-width rules wrap and get erased.
+   */
+  cols: number;
+  rows: number;
   sequence: number;
   status: "running" | "exited";
   exitCode?: number;
@@ -75,6 +82,9 @@ interface RuntimeRecord {
 }
 
 const MAX_REPLAYS = 8;
+/** The size a PTY starts at, until a viewer reports its own. */
+const INITIAL_COLS = 100;
+const INITIAL_ROWS = 30;
 
 /** Native CLI processes belong to sessions, independently of the selected view. */
 export class ClaudeCodeRuntimeManager {
@@ -251,7 +261,7 @@ export class ClaudeCodeRuntimeManager {
         delete env.FORCE_COLOR;
         const startedAt = Date.now();
         const pty = (this.options.dependencies?.spawn ?? spawn)(installation.executable, args, {
-          name: "xterm-256color", cols: 100, rows: 30, cwd: directory, env,
+          name: "xterm-256color", cols: INITIAL_COLS, rows: INITIAL_ROWS, cwd: directory, env,
           useConpty: process.platform === "win32",
         });
         spawnedPty = pty;
@@ -265,7 +275,7 @@ export class ClaudeCodeRuntimeManager {
         const exitSettled = new Promise<void>((done) => { finishExit = done; });
         record = {
           configDirectory, transcriptPath: registration?.path,
-          session, generation, pty, replay: new TerminalReplayBuffer(), sequence: 0,
+          session, generation, pty, replay: new TerminalReplayBuffer(), cols: INITIAL_COLS, rows: INITIAL_ROWS, sequence: 0,
           status: "running", confirmedIdle: false, backgroundKnown: false,
           background: false, intendedExit: false, runDirectory,
           unsubmittedInput: false, tree, exitSettled, finishExit, cleanupComplete: false,
@@ -331,6 +341,7 @@ export class ClaudeCodeRuntimeManager {
     const usageStartedAt = new Date().toISOString();
     const remote = await (this.options.dependencies?.startSsh ?? startSshClaudeCode)({
       target: ssh, id: nativeId, resume: registration?.hasTranscript === true || registration?.resumeRequired === true,
+      cols: INITIAL_COLS, rows: INITIAL_ROWS,
       continuationAfter: registration?.continuationAfter,
       onHook: (event) => { if (record) this.handleHook(record, event); else pendingEvents.push({ type: "hook", value: event }); },
       onMetadata: (metadata) => { if (record) this.acceptSshMetadata(record, metadata, this.disposed || record.intendedExit); else pendingEvents.push({ type: "metadata", value: metadata }); },
@@ -371,7 +382,7 @@ export class ClaudeCodeRuntimeManager {
       record = {
         session, generation, configDirectory: metadata.configDirectory,
         transcriptPath: metadata.hasTranscript ? metadata.path : registration?.path,
-        pty: remote, remote, replay: new TerminalReplayBuffer(), sequence: 0, status: "running",
+        pty: remote, remote, replay: new TerminalReplayBuffer(), cols: INITIAL_COLS, rows: INITIAL_ROWS, sequence: 0, status: "running",
         confirmedIdle: false, backgroundKnown: false, background: false, intendedExit: false,
         runDirectory: join(this.directory, "runs", generation), unsubmittedInput: false, exitSettled, finishExit, cleanupComplete: false,
       };
@@ -497,7 +508,11 @@ export class ClaudeCodeRuntimeManager {
   resize(sessionId: string, cols: number, rows: number): void {
     const record = this.requireRunning(sessionId);
     if (!Number.isFinite(cols) || !Number.isFinite(rows)) throw new Error("终端尺寸无效。");
-    record.pty.resize(Math.min(1_000, Math.max(20, Math.floor(cols))), Math.min(500, Math.max(4, Math.floor(rows))));
+    const nextCols = Math.min(1_000, Math.max(20, Math.floor(cols)));
+    const nextRows = Math.min(500, Math.max(4, Math.floor(rows)));
+    record.pty.resize(nextCols, nextRows);
+    record.cols = nextCols;
+    record.rows = nextRows;
   }
 
   close(sessionId: string): Promise<void> {
@@ -645,7 +660,7 @@ export class ClaudeCodeRuntimeManager {
   private snapshot(record: RuntimeRecord): ClaudeCodeTerminalSnapshot {
     return {
       session: { ...record.session, processStatus: record.status === "running" ? "running" : "stopped" }, generation: record.generation,
-      sequence: record.sequence, output: record.replay.text(), status: record.status,
+      sequence: record.sequence, output: record.replay.text(), cols: record.cols, rows: record.rows, status: record.status,
       ...(record.exitCode !== undefined ? { exitCode: record.exitCode } : {}),
       ...(record.error ? { error: record.error } : {}),
     };

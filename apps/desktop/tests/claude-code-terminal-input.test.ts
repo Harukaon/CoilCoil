@@ -67,6 +67,42 @@ test("replacement snapshots reset in the parser queue after already queued outpu
   assert.equal(rendered, "fresh");
 });
 
+test("a remounted pane replays Claude's input box at the PTY size, so both rules survive the refit", async () => {
+  // Claude's input box is a full-width rule, the prompt, another full-width
+  // rule, redrawn by moving the cursor up over its own previous line count.
+  const { Terminal } = createRequire(import.meta.url)("@xterm/xterm") as typeof import("@xterm/xterm");
+  const width = 120;
+  const rule = "─".repeat(width);
+  const box = (prompt: string) => `${rule}\r\n❯ ${prompt}\r\n${rule}`;
+  const redraw = (prompt: string) => `\x1b[2K${"\x1b[1A\x1b[2K".repeat(2)}\r${box(prompt)}`;
+  const output = `Worked for 3m 3s\r\n\r\n${box("")}${["a", "ab", ""].map(redraw).join("")}`;
+  const settle = (terminal: InstanceType<typeof Terminal>) => new Promise<void>((resolve) => terminal.write("", resolve));
+  const screen = (terminal: InstanceType<typeof Terminal>) => {
+    const lines: string[] = [];
+    for (let row = 0; row < terminal.buffer.active.length; row += 1) {
+      const text = terminal.buffer.active.getLine(row)?.translateToString(true) ?? "";
+      if (text) lines.push(text.startsWith("─") ? `rule×${text.length}` : text);
+    }
+    return lines;
+  };
+  const replay = async (withSize: boolean) => {
+    // A remounted pane: xterm's default 80 columns until the first fit.
+    const terminal = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    try {
+      const stream = new ClaudeCodeStream(claudeCodeTerminalTarget(terminal), () => {});
+      stream.snapshot({ generation: "g", sequence: 4, output, ...(withSize ? { cols: width, rows: 24 } : {}) });
+      await settle(terminal);
+      terminal.resize(width, 24); // the fit to the pane, which is as wide as the PTY
+      stream.data({ sessionId: "id", generation: "g", sequence: 5, data: redraw("x") });
+      await settle(terminal);
+      return screen(terminal);
+    } finally { terminal.dispose(); }
+  };
+  const expected = ["Worked for 3m 3s", `rule×${width}`, "❯ x", `rule×${width}`];
+  assert.deepEqual(await replay(true), expected);
+  assert.notDeepEqual(await replay(false), expected, "without the size the same replay corrupts the box (the reported bug)");
+});
+
 test("queued snapshot reset cancels unfinished OSC/DCS/CSI in the actual xterm parser", async () => {
   // The browser terminal can parse without open(), so exercise our exact xterm
   // version without DOM mocks or depending on a different headless release.
