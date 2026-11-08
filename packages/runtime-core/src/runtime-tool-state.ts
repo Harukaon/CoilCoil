@@ -17,6 +17,7 @@ import {
   assistantToolCalls,
   contentParts,
   extractExitCode,
+  fileDiffDisplayText,
   mapMessage,
   promptDocumentFromUnknown,
   messageTimestamp,
@@ -136,7 +137,7 @@ export abstract class RuntimeToolState extends RuntimeSessions {
       const call = calls.get(id);
       const name = stringValue(rawMessage.toolName) || call?.name || "tool";
       const args = call?.args ?? {};
-      const output = clampText(contentParts(rawMessage.content).text, MAX_TERMINAL_OUTPUT);
+      const output = clampText(fileDiffDisplayText(rawMessage) ?? contentParts(rawMessage.content).text, MAX_TERMINAL_OUTPUT);
       const failed = rawMessage.isError === true;
       tools.set(id, {
         id,

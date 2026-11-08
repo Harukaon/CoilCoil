@@ -155,6 +155,18 @@ export function legacyPromptDocumentFromText(text: string): PromptDocument | und
   return { version: 1, parts };
 }
 
+/**
+ * The full diff the workflow's file-diff extension keeps for the interface. The
+ * model only receives the one-line summary of an edit, so the card would lose its
+ * diff if it showed the model-facing text. Older sessions have no such field and
+ * keep showing the diff stored in the content.
+ */
+export function fileDiffDisplayText(result: unknown): string | undefined {
+  if (!isRecord(result) || !isRecord(result.details) || !isRecord(result.details.fileDiff)) return undefined;
+  const text = result.details.fileDiff.text;
+  return typeof text === "string" && text ? text : undefined;
+}
+
 export function toolResultText(result: unknown): string {
   if (!isRecord(result)) return stringValue(result);
   const direct = contentParts(result.content).text;

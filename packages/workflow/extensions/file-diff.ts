@@ -2,10 +2,15 @@
  * edit / write 的返回换成这次改动的真实 diff。
  *
  * Pi 自带的两个工具只回一句「Successfully replaced 1 block(s) in …」「Successfully
- * wrote to …」：模型看不到自己到底改成了什么，界面上的「执行结果」也只有这一句。
- * 这里在执行前记下文件原来的内容，执行后读新内容，生成统一格式的 diff 替换那句话。
- * 开头一行说清改了哪个文件、加减几行；diff 太长就截断，新建一个大文件时不至于把
- * 整个文件又原样塞回给模型。
+ * wrote to …」：界面上的「执行结果」只有这一句。这里在执行前记下文件原来的内容，
+ * 执行后读新内容，生成统一格式的 diff。开头一行说清改了哪个文件、加减几行；diff
+ * 太长就截断，新建一个大文件时不至于把整个文件又原样塞回给模型。
+ *
+ * edit 只把开头那一行给模型，完整 diff 放进 details.fileDiff.text 给界面：newText
+ * 本来就是模型自己写的，把 diff 再塞回上下文，之后每一轮请求都要重读一遍（edit
+ * 返回中位数约 3.9KB）。write 仍把 diff 给模型。
+ *
+ * edit 执行前还会还原 oldText 里的字面 `\uXXXX` 转义，见 edit-escape-repair.ts。
  *
  * 读不到、太大、像二进制的文件，或者工具本身失败了，都保留原来的返回。
  */
@@ -13,6 +18,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { structuredPatch } from "diff";
+import { repairEscapedEdits } from "./edit-escape-repair.ts";
 
 export const MAX_DIFF_LINES = 200;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -68,19 +74,21 @@ function inputPath(input: Record<string, unknown>): string | undefined {
 }
 
 export default function fileDiffExtension(pi: ExtensionAPI): void {
-  /** toolCallId → 执行前的文件：绝对路径、给人看的路径、原内容。 */
-  const pending = new Map<string, { path: string; display: string; before: string | null }>();
+  /** toolCallId → 执行前的文件：绝对路径、给人看的路径、原内容、还原了几处转义。 */
+  const pending = new Map<string, { path: string; display: string; before: string | null; repaired: number }>();
 
   pi.on("tool_call", (event, ctx) => {
     if (event.toolName !== "edit" && event.toolName !== "write") return;
-    const raw = inputPath(event.input as Record<string, unknown>);
+    const input = event.input as Record<string, unknown>;
+    const raw = inputPath(input);
     if (!raw) return;
     const path = isAbsolute(raw) ? raw : resolve(ctx.cwd, raw);
     const before = readForDiff(path);
     if (before === undefined) return;
+    const repaired = event.toolName === "edit" && before !== null ? repairEscapedEdits(before, input) : 0;
     const fromCwd = relative(ctx.cwd, path);
     const display = fromCwd && !fromCwd.startsWith("..") && !isAbsolute(fromCwd) ? fromCwd : path;
-    pending.set(event.toolCallId, { path, display, before });
+    pending.set(event.toolCallId, { path, display, before, repaired });
   });
 
   pi.on("tool_result", (event) => {
@@ -91,11 +99,20 @@ export default function fileDiffExtension(pi: ExtensionAPI): void {
     if (typeof after !== "string") return;
     const diff = renderFileDiff(entry.display, entry.before, after);
     if (!diff) return;
+    const isEdit = event.toolName === "edit";
+    const header = diff.text.split("\n", 1)[0]!;
+    const note = entry.repaired
+      ? `\n注意：有 ${entry.repaired} 处 oldText/newText 写成了字面的 \\uXXXX 转义，已按原字符匹配和写入；以后请直接写字符本身。`
+      : "";
     return {
-      content: [{ type: "text", text: diff.text }],
+      content: [{ type: "text", text: (isEdit ? header : diff.text) + note }],
       details: {
         ...(event.details && typeof event.details === "object" ? event.details : {}),
-        fileDiff: { path: entry.display, additions: diff.additions, deletions: diff.deletions, created: diff.created },
+        fileDiff: {
+          path: entry.display, additions: diff.additions, deletions: diff.deletions, created: diff.created,
+          ...(isEdit ? { text: diff.text } : {}),
+          ...(entry.repaired ? { escapeRepairs: entry.repaired } : {}),
+        },
       },
     };
   });

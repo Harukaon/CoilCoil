@@ -10,6 +10,7 @@ import {
   assistantToolCalls,
   contentParts,
   extractExitCode,
+  fileDiffDisplayText,
   mapMessage,
   matchPendingUserPrompt,
   preparePromptImages,
@@ -445,7 +446,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
             status: "running" as const,
             startedAt: Date.now(),
           };
-          tool.output = clampText(toolResultText(event.result), MAX_TERMINAL_OUTPUT);
+          tool.output = clampText(fileDiffDisplayText(event.result) ?? toolResultText(event.result), MAX_TERMINAL_OUTPUT);
           tool.status = event.isError ? "failed" : "succeeded";
           tool.endedAt = Date.now();
           active.tools.set(tool.id, tool);
