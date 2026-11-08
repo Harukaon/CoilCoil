@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip, gunzipSync } from "node:zlib";
 import type { DiagnosticProcess } from "@coilcoil/runtime-protocol";
+import { summarizeDiagnosticArchives } from "./daily-summary.js";
 
 export const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
@@ -147,6 +148,8 @@ export async function maintainDiagnosticArchives(directory: string, settings: Di
       catch { protectedFiles.add(file.path); }
     }
     const files = listDiagnosticLogFiles(directory);
+    // Before anything below may delete an archive: its day digest is permanent.
+    try { await summarizeDiagnosticArchives(directory, files); } catch { /* Best effort; retried next pass. */ }
     let total = files.reduce((bytes, file) => bytes + file.bytes, 0);
     const eligible = files.filter((file) => file.compressed || (file.archived && !processAlive(file.pid)))
       .filter((file) => !protectedFiles.has(file.path))
