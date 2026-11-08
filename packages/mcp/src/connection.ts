@@ -261,7 +261,6 @@ export class McpConnection {
           this.diagnostic("info", "mcp_sse_backoff", { delayMs: delay });
           await waitUnlessAborted(delay, init?.signal);
         }
-        this.sseBackoff.started(Date.now());
       }
       const refreshBody = init?.body instanceof URLSearchParams
         ? init.body
@@ -269,16 +268,25 @@ export class McpConnection {
       const response = requestKind === "token-refresh" && oauth && refreshBody
         ? await oauth.refresh(refreshBody, () => fetch(input, init))
         : await fetch(input, init);
+      // Only a stream that actually opened can die young. A 405 (no standalone
+      // stream) or a 401 is not one; counting it delayed the GET of the next
+      // connect, which then went out with a token that had expired meanwhile
+      // and set off a second, uncoordinated refresh of a rotating token.
+      if (sseStream && response.ok) this.sseBackoff.started(Date.now());
       const shouldInspect = requestKind === "token-refresh"
         || requestKind === "token-exchange"
         || !response.ok;
       if (!shouldInspect) return response;
+
+      // The body is read even when nothing is logged: returning a non-2xx
+      // response before reading it changed when the SDK's next requests went
+      // out, and two concurrent sessions then refreshed a rotating token twice
+      // (the http-oauth rotation test failed 13 of 20 runs).
+      const body = safeOAuthBody((await response.clone().text()).slice(0, 4096));
       // 405 to the SSE GET is how a server says it has no standalone stream; the
       // SDK expects it. Logged as an OAuth failure it was ~1,400 lines a week of
       // nothing wrong.
       if (sseStream && response.status === 405) return response;
-
-      const body = safeOAuthBody((await response.clone().text()).slice(0, 4096));
       const event = response.ok
         ? "oauth_request_succeeded"
         : requestKind === "mcp" ? "mcp_request_failed" : "oauth_request_failed";
