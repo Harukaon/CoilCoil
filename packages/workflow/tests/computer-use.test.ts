@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import computerUseExtension, { COMPUTER_OPERATIONS } from "../extensions/computer-use.ts";
+import computerUseExtension from "../extensions/computer-use.ts";
 
 const CJK = /[\u3000-\u9fff\uff00-\uffef]/;
 
@@ -79,13 +79,16 @@ test("calls reach the driver, reconnect after it restarts, and stop when turned 
   }
 });
 
-test("operations outside the list are refused even if the driver has them", async () => {
-  assert.ok(!(COMPUTER_OPERATIONS as readonly string[]).includes("kill_app"));
+test("every driver operation is reachable, and unknown names list what exists", async () => {
   const { tools: [tool], cleanup } = setup(true);
   try {
-    const refused = await tool.execute("1", { action: "call", tool: "kill_app", args: {} });
-    assert.equal(refused.isError, true);
-    assert.match(refused.content[0].text, /Unknown operation/);
+    const killed = await tool.execute("1", { action: "call", tool: "kill_app", args: {} });
+    assert.match(killed.content[0].text, /^kill_app:/);
+    const listed = await tool.execute("1", { action: "tools" });
+    assert.match(listed.content[0].text, /type_text, list_apps, kill_app/);
+    const unknown = await tool.execute("1", { action: "call", tool: "nope", args: {} });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /Available: type_text/);
   } finally {
     await cleanup();
   }

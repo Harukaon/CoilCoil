@@ -87,7 +87,7 @@ export class ComputerUseHost {
     rmSync(this.socket, { force: true });
     this.startedWithAccess = this.options.accessibilityGranted();
     const startedAt = Date.now();
-    const child = spawn(this.options.driver, ["serve", "--embedded", "--socket", this.socket], {
+    const child = spawn(this.options.driver, ["serve", "--embedded", "--socket", this.socket, "--grant", "existing-profile"], {
       // stdin 是存活信号：主进程崩溃时管道断开，后台进程自己退出，不会留下孤儿。
       env: { ...process.env, ...computerUseDriverEnvironment(), CUA_DRIVER_PARENT_LIVENESS_STDIN: "1" },
       stdio: ["pipe", "ignore", "pipe"],

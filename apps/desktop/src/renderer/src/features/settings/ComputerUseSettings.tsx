@@ -52,7 +52,7 @@ export function ComputerUseSettings(): React.JSX.Element {
         <div className="remote-switch-row">
           <div>
             <h3>允许 AI 操作电脑</h3>
-            <p className="remote-lead">开启后，新对话中的 AI 可以查看并操作 Mac 软件，执行前不会逐个询问。软件画面和文字会发送给当前使用的模型。子 Agent 不能使用。</p>
+            <p className="remote-lead">开启后，新对话中的 AI 可以查看并操作 Mac 软件，包括你已登录的 Chrome，执行前不会逐个询问。软件画面和文字会发送给当前使用的模型。子 Agent 不能使用。</p>
             <p className="remote-hint" role="status">状态：{status}</p>
           </div>
           <button
