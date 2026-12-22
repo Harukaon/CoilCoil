@@ -1,15 +1,103 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { Files, Globe2, Terminal } from "lucide-react";
+import { Files, FileText, Globe2, Terminal } from "lucide-react";
+import { FileEditor } from "../src/renderer/src/features/files/fileEditing.ts";
+import { fileTabPath, wantsNewFileTab } from "../src/renderer/src/features/files/filePaths.ts";
 import {
   closeWorkspaceInspectorTab,
   EMPTY_WORKSPACE_INSPECTOR,
+  fileInspectorTabId,
   openWorkspaceInspectorTab,
   rebindWorkspaceTerminalTab,
+  removeWorkspaceInspectorPath,
+  selectWorkspaceInspectorTab,
   terminalInspectorTabId,
   updateWorkspaceInspectorState,
+  type FileTabOptions,
+  type WorkspaceInspectorState,
 } from "../src/renderer/src/features/inspector/useWorkspaceInspector.ts";
+
+function openFile(state: WorkspaceInspectorState, value: string, options?: FileTabOptions): WorkspaceInspectorState {
+  const path = fileTabPath("/project", value);
+  return openWorkspaceInspectorTab(state, {
+    id: fileInspectorTabId(path), kind: "file", label: path, icon: FileText, path,
+  }, options);
+}
+
+test("plain file clicks replace one preview in place even when another panel was selected", () => {
+  let state = openWorkspaceInspectorTab(EMPTY_WORKSPACE_INSPECTOR, {
+    id: "files", kind: "files", label: "文件", icon: Files,
+  });
+  state = openFile(state, "/project/one.md");
+  state = openTerminal(state, "t1");
+  state = openFile(state, "two.md");
+  state = selectWorkspaceInspectorTab(state, "files");
+  state = openFile(state, "/outside/three.md");
+  assert.deepEqual(state.tabs.map(({ id }) => id), ["files", "file:/outside/three.md", "terminal:t1"]);
+  assert.equal(state.selectedFilePath, "/outside/three.md");
+  assert.equal(state.activeTabId, "file:/outside/three.md");
+  assert.equal(state.rightOpen, true);
+});
+
+test("Ctrl and Meta preserve separate tabs, reselecting a pinned file leaves the temporary preview available", () => {
+  for (const key of ["ctrlKey", "metaKey"]) {
+    const newTab = wantsNewFileTab({ ctrlKey: key === "ctrlKey", metaKey: key === "metaKey" });
+    let state = openFile(EMPTY_WORKSPACE_INSPECTOR, "one.md");
+    state = openFile(state, "two.md", { newTab });
+    assert.deepEqual(state.tabs.map(({ path }) => path), ["one.md", "two.md"]);
+    state = openFile(state, "three.md", { newTab: wantsNewFileTab({ ctrlKey: false, metaKey: false }) });
+    state = openFile(state, "/project/two.md");
+    assert.equal(state.selectedFilePath, "two.md");
+    state = openFile(state, "./two.md", { newTab });
+    state = openFile(state, "four.md");
+    assert.deepEqual(state.tabs.map(({ path }) => path), ["four.md", "two.md"]);
+    assert.equal(state.selectedFilePath, "four.md");
+  }
+});
+
+test("a modifier click on the preview itself pins it once and preserves its explicit text mode", () => {
+  let state = openFile(EMPTY_WORKSPACE_INSPECTOR, "a.bin", { forceText: true });
+  state = openFile(state, "/project/a.bin", { newTab: true });
+  state = openFile(state, "b.md");
+  assert.deepEqual(state.tabs.map(({ path }) => path), ["a.bin", "b.md"]);
+  assert.equal(state.tabs[0]?.forceText, true);
+  assert.equal(state.tabs[1]?.forceText, undefined);
+  state = closeWorkspaceInspectorTab(state, "file:b.md");
+  state = openFile(state, "c.md");
+  assert.deepEqual(state.tabs.map(({ path }) => path), ["a.bin", "c.md"]);
+});
+
+test("edited files keep their drafts across switches, and unsaved files cannot be closed or replaced", () => {
+  const editor = new FileEditor();
+  const session = { baseContent: "base", draft: "modified", baseMtimeMs: 1 };
+  editor.setSession(session);
+  let state = openFile(EMPTY_WORKSPACE_INSPECTOR, "src/a.ts");
+  state = openFile(state, "src/a.ts", { editor });
+  state = openFile(state, "src/b.ts");
+  assert.equal(closeWorkspaceInspectorTab(state, "file:src/a.ts"), state);
+  state = openFile(state, "/project/src/a.ts");
+  assert.equal(state.tabs[0]?.editor?.getSession(), session);
+  assert.equal(state.tabs[1]?.editor, undefined);
+  state = removeWorkspaceInspectorPath(state, "src");
+  assert.deepEqual(state.tabs.map(({ path }) => path), ["src/a.ts"]);
+  editor.setSession(undefined);
+  state = openFile(state, "c.ts");
+  assert.deepEqual(state.tabs.map(({ path }) => path), ["src/a.ts", "c.ts"]);
+  state = closeWorkspaceInspectorTab(state, "file:src/a.ts");
+  assert.deepEqual(state.tabs.map(({ path }) => path), ["c.ts"]);
+});
+
+test("workspace switches cannot share file previews or editing sessions at the same relative path", () => {
+  const editor = new FileEditor();
+  editor.setSession({ baseContent: "", draft: "one", baseMtimeMs: 1 });
+  let states = updateWorkspaceInspectorState({}, "/a", (state) => openFile(state, "notes.md", { editor }));
+  states = updateWorkspaceInspectorState(states, "/b", (state) => openFile(state, "notes.md"));
+  assert.equal(states["/b"]?.tabs[0]?.editor, undefined);
+  states = updateWorkspaceInspectorState(states, "/b", (state) => openFile(state, "b.md"));
+  assert.equal(states["/a"]?.tabs[0]?.editor?.getSession()?.draft, "one");
+  assert.equal(states["/b"]?.tabs[0]?.path, "b.md");
+});
 
 test("right sidebar state is isolated by workspace", () => {
   let states = updateWorkspaceInspectorState({}, "/workspace/a", (state) => (
@@ -134,4 +222,11 @@ test("refactored App modules stay within the 640 line architecture limit", async
     const lineCount = source.trimEnd().split("\n").length;
     assert.ok(lineCount <= 640, `${sourceFile} has ${lineCount} lines`);
   }
+});
+
+test("a late browser close leaves a panel without a browser entry untouched", () => {
+  const empty = { ...EMPTY_WORKSPACE_INSPECTOR, rightOpen: true };
+  assert.equal(closeWorkspaceInspectorTab(empty, "browser"), empty);
+  const file = openFile(empty, "file.md");
+  assert.equal(closeWorkspaceInspectorTab(file, "browser"), file);
 });

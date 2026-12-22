@@ -15,12 +15,9 @@ interface RuntimeInternals {
   reconstructState(session: AgentSession): { tools: Map<string, ToolRun> };
 }
 
-test("a mid-stream snapshot includes the in-progress assistant message instead of dropping it", async (context) => {
-  const root = mkdtempSync(join(tmpdir(), "coilcoil-live-message-snapshot-"));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-
+function createSnapshotHarness(root: string) {
   const manager = SessionManager.inMemory(root);
-  manager.appendMessage({
+  const userId = manager.appendMessage({
     role: "user",
     content: [{ type: "text", text: "写一部长篇小说" }],
     timestamp: Date.now(),
@@ -68,6 +65,13 @@ test("a mid-stream snapshot includes the in-progress assistant message instead o
     sessionRevision: 1,
     eventBus: createEventBus(),
   };
+  return { runtime, manager, internals, userId };
+}
+
+test("a mid-stream snapshot includes the in-progress assistant message instead of dropping it", async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "coilcoil-live-message-snapshot-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const { runtime, manager, internals } = createSnapshotHarness(root);
   const active = internals.active!;
 
   internals.handleSessionEvent({
@@ -108,6 +112,51 @@ test("a mid-stream snapshot includes the in-progress assistant message instead o
   assert.equal(finishedAssistantMessages[0]?.text, "从前有座山，山里有座庙。");
   assert.equal(finishedAssistantMessages[0]?.status, "succeeded");
   assert.equal(active.activeAssistantMessage, undefined);
+});
+
+test("compactions keep their branch positions across parallel tools, live snapshots and reload", async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "coilcoil-compaction-snapshot-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const { runtime, manager, internals, userId } = createSnapshotHarness(root);
+  const at = Date.now();
+  const previousIds: string[] = [];
+  for (const round of [1, 2]) {
+    const ids = [`first-${round}`, `second-${round}`];
+    const entryId = manager.appendMessage({
+      role: "assistant",
+      content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: {} })),
+      timestamp: at,
+    } as never);
+    previousIds.push(entryId);
+    for (const toolCallId of ids.reverse()) {
+      manager.appendMessage({ role: "toolResult", toolCallId, toolName: "read", content: [], timestamp: at } as never);
+    }
+    internals.handleSessionEvent({ type: "compaction_start", reason: "threshold" });
+    const live = (await runtime.snapshot()).runtimeInspection.summaryEvents;
+    assert.equal(live.at(-1)?.status, "running");
+    assert.equal(live.at(-1)?.previousEntryId, entryId);
+    const summary = `summary ${round}`;
+    const compactionId = manager.appendCompaction(summary, userId, 12_000, {});
+    manager.appendCustomEntry("post-compaction", { round });
+    internals.handleSessionEvent({
+      type: "compaction_end", reason: "threshold", aborted: false, willRetry: false,
+      result: { summary, firstKeptEntryId: userId, tokensBefore: 12_000 },
+    });
+    const snapshot = await runtime.snapshot();
+    const summaries = snapshot.runtimeInspection.summaryEvents;
+    assert.equal(summaries.at(-1)?.id, compactionId);
+    assert.deepEqual(summaries.map((event) => event.previousEntryId), previousIds);
+    assert.deepEqual(snapshot.tools.map((tool) => tool.entryId), previousIds.flatMap((id) => [id, id]));
+  }
+  // Drop the in-memory summary as on reopen. A streamed answer is not in the
+  // branch yet, and must come after every tool in the reconstructed snapshot.
+  internals.active!.summaryActivity = undefined;
+  internals.handleSessionEvent({
+    type: "message_start", message: { role: "assistant", content: [{ type: "text", text: "next" }], timestamp: at },
+  });
+  const resumed = await runtime.snapshot();
+  assert.deepEqual(resumed.runtimeInspection.summaryEvents.map((event) => event.previousEntryId), previousIds);
+  assert.equal(resumed.messages.at(-1)?.order, resumed.tools.at(-1)!.order + 1);
 });
 
 test("assistant tool calls stay visible before a result and survive a live snapshot", async (context) => {

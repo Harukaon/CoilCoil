@@ -41,6 +41,7 @@ import {
   readMemoryDocument,
   readMemoryTurnCount,
 } from "./memory-documents.js";
+import { enforceSessionRoleTools } from "./session-tools.js";
 import {
   loadMcpAdapterConfigModule,
   mcpAgentConfigRegistry,
@@ -126,7 +127,7 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
       project,
       projects: listProjectMemoryDocuments(storageRoot, settings.projectMaxChars, project),
       turnsSinceSummary: readMemoryTurnCount(projectDirectory),
-      jottings: listMemoryJottings(paths.notesDir, projectName),
+      jottings: await listMemoryJottings(paths),
     };
   }
 
@@ -241,14 +242,11 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
   protected async refreshAgentMcpConfiguration(eventBus: EventBusController, cwd: string, browserScopeId: string): Promise<void> {
     const adapter = await loadMcpAdapterConfigModule();
     const resolvedCwd = this.mcpCwd(cwd);
-    this.cleanRemovedMcpServerState(adapter, resolvedCwd);
+    const { removed, disabled } = this.cleanRemovedMcpServerState(adapter, resolvedCwd);
     // The workspace's own servers live in CoilCoil's agent directory, so they are
     // merged here rather than read back out of the workspace by the adapter.
     const configuration = this.loadEffectiveMcpConfiguration(adapter, resolvedCwd);
-    const hiddenNames = new Set([
-      ...this.readRemovedMcpServers(),
-      ...this.readDisabledMcpServers(),
-    ]);
+    const hiddenNames = new Set([...removed, ...disabled]);
     const registry = mcpAgentConfigRegistry();
     registry.set(eventBus, withBundledBrowserMcp(
       mcpConfigurationForAgent(configuration, hiddenNames),
@@ -263,7 +261,7 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
     this.mcpConfigServed ??= new WeakSet<object>();
     if (!this.mcpConfigServed.has(eventBus)) {
       this.mcpConfigServed.add(eventBus);
-      serveMcpToExtension(eventBus, { configuration: () => registry.get(eventBus), manager: () => this.mcpManager() });
+      serveMcpToExtension(eventBus, { configuration: () => registry.get(eventBus), manager: () => this.mcpManager(resolvedCwd, browserScopeId) });
     }
   }
 
@@ -281,6 +279,8 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
     }
     if (userToolChange) active.session.sessionManager.appendCustomEntry(MCP_TOOLS_REFRESH_ENTRY, { version: 1 });
     await active.session.reload();
+    if (this.active !== active) return;
+    enforceSessionRoleTools(active.session, active.role);
     if (this.active !== active) return;
     this.emitEvent({ type: "session_snapshot", snapshot: await this.snapshot() });
     await this.refreshRuntimeInspectionSources(active);
@@ -301,7 +301,7 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
 
   protected canReloadActiveSession(active: ActiveSession, userToolChange = false): boolean {
     if (active.bridgeState?.promptLocked && !userToolChange) return false;
-    if (active.session.isStreaming || active.session.isCompacting) return false;
+    if (active.session.isStreaming || active.session.isCompacting || active.backgroundWait?.waiting === true) return false;
     return ![...active.subagents.values()].some((subagent) =>
       (subagent.status === "pending" || subagent.status === "running") && subagent.controlReady === true,
     );
@@ -531,7 +531,7 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
     const found = this.findSkillEntry(snapshot, filePath);
     if (!found) throw new Error(`未找到技能：${filePath}`);
     const { skill, removed } = found;
-    if (skill.source === "bundled") throw new Error("内置技能不能从 CoilCoil 移除。");
+    if (skill.source === "bundled") throw new Error("内置技能不能从 Spark Agent 移除。");
     // Already hidden: asking again is not an error, it is the same state.
     if (removed) return snapshot;
 
@@ -556,14 +556,14 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
     }
     if (skill.source === "bundled") throw new Error("内置技能不能删除。");
     if (skill.source !== "user" || skill.scope !== "user") {
-      throw new Error("只能删除 CoilCoil 自维护目录中的技能。");
+      throw new Error("只能删除 Spark Agent 自维护目录中的技能。");
     }
 
     const managedRoot = safeRealPath(join(this.agentDir, "skills"));
     const skillRoot = safeRealPath(skill.baseDir);
     const relativeSkillRoot = relative(managedRoot, skillRoot);
     if (!relativeSkillRoot || relativeSkillRoot === ".." || relativeSkillRoot.startsWith(`..${sep}`) || isAbsolute(relativeSkillRoot)) {
-      throw new Error("只能删除 CoilCoil 自维护目录中的技能。");
+      throw new Error("只能删除 Spark Agent 自维护目录中的技能。");
     }
 
     const settingsManager = this.skillSettingsManager(resolvedCwd);
@@ -589,7 +589,7 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
     const managedRoot = join(this.agentDir, "skills");
     const sourceRealPath = safeRealPath(resolvedPath);
     if (sourceRealPath === safeRealPath(managedRoot) || sourceRealPath.startsWith(`${safeRealPath(managedRoot)}${sep}`)) {
-      throw new Error("所选目录已经位于 CoilCoil 自维护技能目录中。");
+      throw new Error("所选目录已经位于 Spark Agent 自维护技能目录中。");
     }
     // A second copy of a skill that is already installed is worse than
     // useless: skills are keyed by the name inside SKILL.md, so the loader

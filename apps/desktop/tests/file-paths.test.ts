@@ -3,11 +3,18 @@ import test from "node:test";
 import type { FileNode } from "@coilcoil/runtime-protocol";
 import {
   absoluteProjectPath,
+  fileTabPath,
   previewFileNode,
   relativeProjectPath,
   removeTreeNode,
   replaceDirectoryChildren,
 } from "../src/renderer/src/features/files/filePaths.ts";
+
+test("transcript paths and project tree entries use a common file tab identity", () => {
+  assert.equal(fileTabPath("/project/", "/project/src/a.ts"), fileTabPath("/project", "./src/a.ts"));
+  assert.equal(fileTabPath("C:\\project", "C:/project/src/a.ts"), fileTabPath("C:\\project", "src\\a.ts"));
+  assert.equal(fileTabPath("/project", "/project-copy/a.ts"), "/project-copy/a.ts");
+});
 
 test("文件面板在绝对路径与项目相对路径之间稳定转换", () => {
   assert.equal(absoluteProjectPath("/workspace", "src/index.ts"), "/workspace/src/index.ts");

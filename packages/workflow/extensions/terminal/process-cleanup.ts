@@ -189,6 +189,7 @@ async function cleanupUnixTerminal(session: ManagedTerminal, force: boolean, tim
   const termSignaledPids = new Set<number>();
   const sigkillTargetPids = new Set<number>();
   const unverifiedPids = new Set<number>();
+  const detachedPids = new Set<number>();
   const enumerationErrors = new Set<string>();
   const startedAt = Date.now();
   let signalUsed: CleanupSignal | undefined;
@@ -196,11 +197,21 @@ async function cleanupUnixTerminal(session: ManagedTerminal, force: boolean, tim
   const recordEnumerationFailure = (error: unknown): void => {
     enumerationErrors.add(error instanceof Error ? error.message : String(error));
   };
+  // macOS can drop the controlling TTY just before a process disappears from ps.
+  // The mismatch still forbids signalling. Only a later census can confirm exit.
+  const recordConflict = (pid: number, current: ProcessRecord | undefined): void => {
+    const known = pid === session.pid ? session.processIdentity : session.processDescendants?.get(pid);
+    if (known && current && current.birth === known.birth && current.pgid === known.pgid
+      && current.tty !== known.tty && (current.tty === "??" || current.tty === "?")) {
+      detachedPids.add(pid);
+    } else unverifiedPids.add(pid);
+  };
   const scanAndTrack = async (): Promise<ProcessScan> => {
     try {
       const scan = await scanTerminalProcesses(session, trackedPids);
+      detachedPids.clear();
       for (const record of scan.owned) { targetedPids.add(record.pid); unverifiedPids.delete(record.pid); }
-      for (const pid of scan.unverifiedPids) unverifiedPids.add(pid);
+      for (const pid of scan.unverifiedPids) recordConflict(pid, scan.table.get(pid));
       if (scan.rootAlive) {
         targetedPids.add(session.pid);
         unverifiedPids.delete(session.pid);
@@ -239,7 +250,7 @@ async function cleanupUnixTerminal(session: ManagedTerminal, force: boolean, tim
       const current = fresh.get(identity.pid);
       if (!processIsAlive(current)) return false;
       if (!sameProcess(current!, identity)) {
-        unverifiedPids.add(identity.pid);
+        recordConflict(identity.pid, current);
         return false;
       }
       if (identity.pid === session.pid && session.endedAt !== undefined) return false;
@@ -284,6 +295,15 @@ async function cleanupUnixTerminal(session: ManagedTerminal, force: boolean, tim
   }
   if (!force && (latestScan.owned.length > 0 || latestScan.rootAlive)) await signalOwned(latestScan, "SIGKILL", true);
   latestScan = await pollUntil(Date.now() + CLEANUP_VERIFY_MS, "SIGKILL");
+  if (detachedPids.size) {
+    try {
+      const fresh = await readProcessTable([...detachedPids]);
+      for (const pid of detachedPids) if (processIsAlive(fresh.get(pid))) unverifiedPids.add(pid);
+    } catch (error) {
+      recordEnumerationFailure(error);
+      for (const pid of detachedPids) unverifiedPids.add(pid);
+    }
+  }
   const residualPids = new Set<number>([...latestScan.owned.map((record) => record.pid), ...(latestScan.rootAlive ? [session.pid] : [])]);
   const verified = enumerationErrors.size === 0 && unverifiedPids.size === 0;
   const escalatedToSigkill = sigkillTargetPids.size > 0;

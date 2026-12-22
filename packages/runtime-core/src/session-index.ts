@@ -1,7 +1,9 @@
+import type { SessionRole } from "@coilcoil/runtime-protocol";
 import { createReadStream } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve as resolvePath } from "node:path";
+import { SESSION_ROLE_ENTRY_TYPE } from "./runtime-constants.js";
 
 /**
  * List a workspace's sessions without reading every session on the machine.
@@ -28,6 +30,7 @@ export interface SessionListEntry {
   id: string;
   cwd: string;
   name?: string;
+  role?: SessionRole;
   parentSessionPath?: string;
   created: Date;
   modified: Date;
@@ -43,12 +46,11 @@ interface SessionHeaderLine {
   type?: unknown;
 }
 
-/**
- * Reading a whole line at a time still streams the file, so the header read
- * stops the stream as soon as it has what it came for. A session file's first
- * line is small; the rest of it can be hundreds of megabytes.
- */
-async function readFirstLine(path: string): Promise<string | undefined> {
+const HEADER_READ_BYTES = 2048;
+const FAST_SKIP_MIN_LINE_CHARS = 256;
+const TOOL_RESULT_MESSAGE_PREFIX = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":[^,}]+,)*"message":\{"role":"toolResult"[,}]/;
+
+async function readFirstLineStream(path: string): Promise<string | undefined> {
   const stream = createReadStream(path, { encoding: "utf8" });
   const reader = createInterface({ input: stream, crlfDelay: Infinity });
   try {
@@ -58,6 +60,32 @@ async function readFirstLine(path: string): Promise<string | undefined> {
     reader.close();
     stream.destroy();
   }
+}
+
+/**
+ * Read just the first line of a session file with a single 2 KB positional read
+ * instead of allocating a 64 KB stream and readline parser per file.
+ */
+async function readFirstLine(path: string): Promise<string | undefined> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(path, "r");
+    const buffer = Buffer.allocUnsafe(HEADER_READ_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, HEADER_READ_BYTES, 0);
+    if (bytesRead === 0) return undefined;
+    const newlineIndex = buffer.indexOf(0x0a, 0);
+    if (newlineIndex >= 0 && newlineIndex < bytesRead) {
+      const end = newlineIndex > 0 && buffer[newlineIndex - 1] === 0x0d ? newlineIndex - 1 : newlineIndex;
+      return buffer.toString("utf8", 0, end);
+    }
+    if (bytesRead < HEADER_READ_BYTES) {
+      const end = bytesRead > 0 && buffer[bytesRead - 1] === 0x0d ? bytesRead - 1 : bytesRead;
+      return buffer.toString("utf8", 0, end);
+    }
+  } finally {
+    await handle?.close();
+  }
+  return readFirstLineStream(path);
 }
 
 function parseJson(line: string | undefined): SessionHeaderLine | undefined {
@@ -73,6 +101,15 @@ function parseJson(line: string | undefined): SessionHeaderLine | undefined {
 /** Same rule Pi applies: a session belongs to the workspace its header names. */
 export function sessionBelongsTo(headerCwd: unknown, resolvedCwd: string): boolean {
   return typeof headerCwd === "string" && headerCwd !== "" && resolvePath(headerCwd) === resolvedCwd;
+}
+
+/** Read only the session header's cwd without scanning the whole transcript. */
+export async function readSessionHeaderCwd(path: string): Promise<string | undefined> {
+  const header = parseJson(await readFirstLine(path).catch(() => undefined));
+  if (!header || header.type !== "session" || typeof header.cwd !== "string" || !header.cwd.trim()) {
+    return undefined;
+  }
+  return header.cwd;
 }
 
 function textOfMessage(message: unknown): string {
@@ -131,11 +168,32 @@ export async function readSessionDetail(path: string): Promise<SessionListEntry 
   const reader = createInterface({ input: stream, crlfDelay: Infinity });
   let header: SessionHeaderLine | undefined;
   let name: string | undefined;
+  let role: SessionRole | undefined;
   let messageCount = 0;
   let firstMessage = "";
   let lastActivityTime: number | undefined;
   try {
     for await (const line of reader) {
+      if (header && line.length > FAST_SKIP_MIN_LINE_CHARS) {
+        // Large Pi-serialized toolResult entries (e.g. screenshots / big reads) can be
+        // tens of megabytes of JSON while contributing only `messageCount += 1`
+        // (tool results never advance `lastActivityTime` or set `firstMessage`).
+        const head = line.slice(0, 280);
+        if (head.startsWith('{"type":"message",') && line.endsWith("}") && TOOL_RESULT_MESSAGE_PREFIX.test(head)) {
+          messageCount += 1;
+          continue;
+        }
+        // Large non-message entries (compactions, custom telemetry) cannot carry
+        // session_info or session role unless they mention SESSION_ROLE_ENTRY_TYPE.
+        if (
+          head.startsWith('{"type":"')
+          && !head.startsWith('{"type":"message"')
+          && !head.startsWith('{"type":"session_info"')
+          && !head.includes(SESSION_ROLE_ENTRY_TYPE)
+        ) {
+          continue;
+        }
+      }
       const entry = parseJson(line) as (Record<string, unknown> & SessionHeaderLine) | undefined;
       if (!entry) continue;
       if (!header) {
@@ -147,6 +205,11 @@ export async function readSessionDetail(path: string): Promise<SessionListEntry 
       if (entry.type === "session_info") {
         const candidate = entry.name;
         name = typeof candidate === "string" && candidate.trim() ? candidate.trim() : undefined;
+        continue;
+      }
+      if (entry.type === "custom" && entry.customType === SESSION_ROLE_ENTRY_TYPE) {
+        const data = entry.data as { role?: unknown } | undefined;
+        if (data?.role === "chief") role = "chief";
         continue;
       }
       if (entry.type !== "message") continue;
@@ -173,6 +236,7 @@ export async function readSessionDetail(path: string): Promise<SessionListEntry 
     id: typeof header.id === "string" ? header.id : "",
     cwd: typeof header.cwd === "string" ? header.cwd : "",
     name,
+    ...(role ? { role } : {}),
     parentSessionPath: typeof header.parentSession === "string" ? header.parentSession : undefined,
     created: Number.isNaN(headerTime) ? stats.mtime : new Date(headerTime),
     modified: lastActivityTime && lastActivityTime > 0

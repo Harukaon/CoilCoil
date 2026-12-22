@@ -127,7 +127,7 @@ export function SkillSettings({ runtimeId, cwd }: { runtimeId?: string; cwd?: st
             <strong>已发现的技能</strong>
             {configuration ? <small>{skillCountLabel(configuration.skills)}</small> : null}
           </div>
-          <p>技能会从约定目录自动发现；从其他位置导入后，会复制到 CoilCoil 自维护目录，不依赖原目录。</p>
+          <p>技能会从约定目录自动发现；从其他位置导入后，会复制到 Spark Agent 自维护目录，不依赖原目录。</p>
         </div>
         <div className="skills-toolbar">
           <button type="button" disabled={busy || loading} onClick={() => void addPath()}>
@@ -180,7 +180,7 @@ export function SkillSettings({ runtimeId, cwd }: { runtimeId?: string; cwd?: st
                     className={`skill-delete${armed ? " armed" : ""}`}
                     disabled={busy}
                     aria-label={armed ? `再次确认${deletesSource ? "删除" : "移除导入"} ${skill.name}` : `${deletesSource ? "删除" : "移除导入"} ${skill.name}`}
-                    title={armed ? "再次点击确认" : deletesSource ? "删除技能及 CoilCoil 自维护副本" : "移除该技能的导入，不修改来源目录"}
+                    title={armed ? "再次点击确认" : deletesSource ? "删除技能及 Spark Agent 自维护副本" : "移除该技能的导入，不修改来源目录"}
                     onClick={() => removeSkill(skill)}
                   >
                     <Trash2 size={13} />
@@ -210,7 +210,7 @@ export function SkillSettings({ runtimeId, cwd }: { runtimeId?: string; cwd?: st
           </article>
         ))}
         {!loading && !skills.length ? (
-          <p className="skills-empty">尚未发现技能。可将含 SKILL.md 的目录放到约定位置，或点击「导入技能目录」将其复制保存到 CoilCoil 自维护目录。</p>
+          <p className="skills-empty">尚未发现技能。可将含 SKILL.md 的目录放到约定位置，或点击「导入技能目录」将其复制保存到 Spark Agent 自维护目录。</p>
         ) : null}
       </section>
 

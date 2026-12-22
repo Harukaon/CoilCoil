@@ -1,13 +1,39 @@
 /** Browser actions share one progressively disclosed browser entry point. */
+import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { browserBridgeEndpoint } from "./browser-bridge.ts";
 import { requestMcpManager } from "./mcp-tools.ts";
-import { registerBrowserGateway, type BrowserAction } from "./browser-tool.ts";
+import { closeRefused, registerBrowserGateway, type BrowserAction } from "./browser-tool.ts";
 
 export const LEGACY_BROWSER_TOOLS = ["browser_open", "browser_navigate", "browser_click", "browser_type", "browser_tabs"] as const;
 
 const BROWSER_SERVER = "coilcoil-browser";
+
+type BrowserResult = { text: string; json: unknown };
+type PageListing = string | BrowserResult;
+type ListedPage = { id: number; title: string; url: string; selected: boolean };
+
+/** 桌面端启用了 structuredContent。优先使用真实编号和选中状态，避免把标题里的标记认成页面信息。 */
+function listedPages(listing: PageListing): ListedPage[] {
+  if (typeof listing !== "string") {
+    const pages = (listing.json as { structuredContent?: { pages?: unknown } } | undefined)?.structuredContent?.pages;
+    if (Array.isArray(pages)) {
+      return pages.flatMap((page) => Number.isSafeInteger(page?.id) && typeof page.url === "string"
+        ? [{ id: page.id, title: typeof page.title === "string" ? page.title.trim() : "", url: page.url, selected: page.selected === true }]
+        : []);
+    }
+  }
+  // 旧版或只有文本的响应。没有标题（含读取标题超时）时只写网址，有标题时网址外多一对括号。
+  const text = typeof listing === "string" ? listing : listing.text;
+  return [...text.matchAll(/^(\d+):[ \t]*(.*)$/gm)].map(([, id, line]) => {
+    const label = line.trimEnd().replace(/\s+isolatedContext=\S+$/, "");
+    const selected = /\s+\[selected\]$/.test(label);
+    const value = label.replace(/\s+\[selected\]$/, "");
+    const titled = /^(?:(.*) )?\((\S+)\)$/.exec(value);
+    return { id: Number(id), title: titled?.[1]?.trim() ?? "", url: titled?.[2] ?? value, selected };
+  });
+}
 
 /**
  * 从 chrome-devtools-mcp 的页面列表里认出当前选中的那一页。
@@ -16,9 +42,8 @@ const BROWSER_SERVER = "coilcoil-browser";
  * 第一个匹配的行，也就是第一个标签页：句柄绑错页，之后拿「新页」的句柄导航、点击，
  * 动的全是第一个标签页，用户正看着的页面被换掉。
  */
-export function selectedPageId(listing: string): number | undefined {
-  const match = /^(\d+):[^\n]*\[selected\]/m.exec(listing);
-  return match ? Number(match[1]) : undefined;
+export function selectedPageId(listing: PageListing): number | undefined {
+  return listedPages(listing).find((page) => page.selected)?.id;
 }
 
 /**
@@ -30,14 +55,8 @@ export function isLoadTimeout(message: string): boolean {
 }
 
 /** 页面列表里某一页（不给编号就取选中页）当前的网址。 */
-export function listedPageUrl(listing: string, pageId?: number): string | undefined {
-  for (const match of listing.matchAll(/^(\d+): (.*)$/gm)) {
-    const line = match[2];
-    if (pageId !== undefined ? Number(match[1]) !== pageId : !/\[selected\]/.test(line)) continue;
-    const urls = [...line.matchAll(/\(([^()\s]+)\)/g)];
-    return urls.at(-1)?.[1];
-  }
-  return undefined;
+export function listedPageUrl(listing: PageListing, pageId?: number): string | undefined {
+  return listedPages(listing).find((page) => pageId === undefined ? page.selected : page.id === pageId)?.url;
 }
 
 function sameOrigin(a: string, b: string): boolean {
@@ -58,13 +77,9 @@ export function navigationCommitted(current: string | undefined, target: string,
  *
  * 两边都按打开的先后排：先按「标题和网址都一样」对，对不上再只按网址对；同样的有好几张
  * （比如几张空白页）就按先后一一对上，不会两张标签页拿到同一个编号。
- *
- * 一行长这样：`1: 标题 (网址) [selected] isolatedContext=...`。网址取这一行最后一个括号
- * 里的（标题里也可能有括号），后面还跟着别的标记，行尾不能卡死。
  */
-export function pageIdsForTabs(listing: string, tabs: ReadonlyArray<{ title: string; url: string }>): Array<number | undefined> {
-  const pages = [...listing.matchAll(/^(\d+): (.*) \(([^()\s]+)\)/gm)]
-    .map((match) => ({ id: Number(match[1]), title: match[2].trim(), url: match[3], used: false }));
+export function pageIdsForTabs(listing: PageListing, tabs: ReadonlyArray<{ title: string; url: string }>): Array<number | undefined> {
+  const pages = listedPages(listing).map((page) => ({ ...page, used: false }));
   const take = (match: (page: typeof pages[number]) => boolean): number | undefined => {
     const page = pages.find((item) => !item.used && match(item));
     if (!page) return undefined;
@@ -96,15 +111,14 @@ interface BrowserTabInfo {
   owner: "agent" | "user";
 }
 
-async function bridgeRequest<T>(path: string, scope: string | undefined, init: { method?: string; query?: Record<string, string> } = {}): Promise<T> {
-  const endpoint = scope ? browserBridgeEndpoint(path, scope) : undefined;
+async function readBrowserTabs(scope: string | undefined, signal?: AbortSignal): Promise<BrowserTabInfo[]> {
+  const endpoint = scope ? browserBridgeEndpoint("tabs", scope) : undefined;
   if (!endpoint) throw new Error("内置浏览器不可用（只有桌面端有）。");
-  const url = new URL(endpoint.url);
-  for (const [key, value] of Object.entries(init.query ?? {})) url.searchParams.set(key, value);
-  const response = await fetch(url, { method: init.method ?? "GET", headers: endpoint.headers, signal: AbortSignal.timeout(20_000) });
-  const body = await response.json() as T & { error?: string };
+  const timeout = AbortSignal.timeout(20_000);
+  const response = await fetch(endpoint.url, { headers: endpoint.headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  const body = await response.json() as { tabs: BrowserTabInfo[]; error?: string };
   if (!response.ok) throw new Error(body.error || `内置浏览器返回 ${response.status}`);
-  return body;
+  return body.tabs;
 }
 
 function textResult(text: string, details: Record<string, unknown>, isError = false): {
@@ -121,10 +135,19 @@ async function callBrowser(
   args: Record<string, unknown>,
   signal?: AbortSignal,
   session?: string,
-): Promise<{ text: string; json: unknown }> {
+): Promise<BrowserResult> {
+  signal?.throwIfAborted();
   const manager = requestMcpManager(events);
   if (!manager) throw new Error("MCP 客户端当前不可用。");
-  const result = await manager.callTool(BROWSER_SERVER, tool, args, signal, { sessionId: session });
+  // Older servers silently strip unknown parameters. Never drop the ownership
+  // check on a destructive call, even if the server changed since opening a tab.
+  const result = await manager.callTool(BROWSER_SERVER, tool, args, signal, { sessionId: session },
+    tool === "close_page" && args.agentOnly ? (definition, input) => {
+      const schema = definition?.inputSchema as { properties?: { agentOnly?: { type?: string } } } | undefined;
+      if (schema?.properties?.agentOnly?.type !== "boolean") throw new Error("当前浏览器无法核验页面归属，未关闭标签。");
+      return input;
+    } : undefined);
+  signal?.throwIfAborted();
   const content = (result as { content?: Array<{ type: string; text?: string }> }).content;
   const text = Array.isArray(content)
     ? content.filter((part) => part.type === "text" && part.text).map((part) => part.text).join("\n")
@@ -173,31 +196,70 @@ export default function browserActExtension(pi: ExtensionAPI): void {
       parameters: tool.parameters,
       async execute(toolCallId, params, signal, onUpdate, ctx) {
         sessionId = ctx?.sessionManager?.getSessionId() ?? sessionId;
-        return execute(toolCallId, params as never, signal, onUpdate, ctx);
+        const result = await execute(toolCallId, params as never, signal, onUpdate, ctx);
+        signal?.throwIfAborted();
+        return result;
       },
     });
   };
   // 句柄 → pageId，每个会话一份：页面编号是这个会话自己那条浏览器连接里的编号。
   const handleToPage = new Map<string, number>();
   let nextHandleId = 1;
-  const newHandle = (pageId?: number): string => {
-    const handle = `btab-${nextHandleId++}`;
-    if (pageId !== undefined) handleToPage.set(handle, pageId);
-    return handle;
-  };
   /** 同一张页面再列一次，还是原来那个句柄。 */
   const handleFor = (pageId: number): string => {
     for (const [handle, id] of handleToPage) if (id === pageId) return handle;
-    return newHandle(pageId);
+    const handle = `btab-${nextHandleId++}`;
+    handleToPage.set(handle, pageId);
+    return handle;
   };
   const resolvePageId = (handle?: string, pageId?: number): number | undefined => {
-    if (pageId !== undefined) return pageId;
-    if (handle) {
-      if (!handleToPage.has(handle)) throw new Error("Unknown browser handle; list tabs to obtain a current handle.");
-      return handleToPage.get(handle);
-    }
-    return undefined;
+    if (handle === undefined) return pageId;
+    const id = handleToPage.get(handle);
+    if (id === undefined) throw new Error("Unknown browser handle. Use action=call tool=tabs for current handles.");
+    if (pageId !== undefined && pageId !== id) throw new Error("handle and pageId refer to different pages. Use tabs to confirm the intended page.");
+    return id;
   };
+  // A closed page has no snapshot. Forget its handle so another attempt cannot
+  // target a reused page number after DevTools reconnects.
+  const missingPage = (message: string, pageId?: number) => {
+    if (!/^(?:Error:\s*)?(?:No page (?:found|selected)\b|The selected page has been closed\b)/i.test(message.trim())) return;
+    for (const [handle, id] of handleToPage) if (id === pageId) handleToPage.delete(handle);
+    return textResult("目标页面已关闭或不可用。请用 action=call、tool=tabs 确认当前网页并取得新句柄。", {
+      error: "page_unavailable", pageId,
+    }, true);
+  };
+  // 打开和导航时，列表只用于确认页面编号或地址。读取失败可以继续，用户取消则立即停止。
+  const tryListPages = async (signal?: AbortSignal): Promise<PageListing> => {
+    try {
+      return await callBrowser(pi.events, "list_pages", {}, signal, sessionId);
+    } catch {
+      signal?.throwIfAborted();
+      return "";
+    }
+  };
+
+  registerTool({
+    name: "close",
+    label: "Browser Close",
+    description: "Close a temporary page you opened by its explicit handle. Never navigate to about:blank for cleanup.",
+    parameters: Type.Object({ handle: Type.String({ minLength: 1 }) }, { additionalProperties: false }),
+    async execute(_toolCallId, { handle }, signal) {
+      const pageId = resolvePageId(handle);
+      if (pageId === undefined) throw new Error("close requires a handle.");
+      try {
+        const closed = await callBrowser(pi.events, "close_page", { pageId, agentOnly: true }, signal, sessionId);
+        if (closeRefused(closed.text) || listedPages(closed).some(page => page.id === pageId)) {
+          return textResult("页面未关闭。请用 tabs 重新确认。", { error: "close_refused", pageId }, true);
+        }
+      } catch (error) {
+        const missing = missingPage(error instanceof Error ? error.message : String(error), pageId);
+        if (missing) return missing;
+        throw error;
+      }
+      handleToPage.delete(handle);
+      return textResult(`已关闭页面 ${handle}。`, { handle, pageId, closed: true });
+    },
+  });
 
   registerTool({
     name: "open",
@@ -213,26 +275,23 @@ export default function browserActExtension(pi: ExtensionAPI): void {
     }),
     async execute(_toolCallId, params, signal) {
       try {
-        const { text } = await callBrowser(pi.events, "new_page", { url: params.url }, signal, sessionId);
-        // new_page 不直接给 id，但它会选中新页，回执里的页面列表把它标成 [selected]。
-        let pageId = selectedPageId(text);
+        const opened = await callBrowser(pi.events, "new_page", { url: params.url }, signal, sessionId);
+        const pageId = selectedPageId(opened) ?? selectedPageId(await tryListPages(signal));
         if (pageId === undefined) {
-          try {
-            pageId = selectedPageId((await callBrowser(pi.events, "list_pages", {}, signal, sessionId)).text);
-          } catch {
-            // 拿不到 id 也不致命：句柄先返回，后续操作回落到选中页。
-          }
+          return textResult(`已打开 ${params.url}，暂时拿不到页面编号。不要再开新页，稍后用 tabs 确认页面并获取句柄。`, { server: BROWSER_SERVER });
         }
-        const handle = newHandle(pageId);
-        return textResult(`已打开 ${params.url}，句柄 ${handle}。${pageId !== undefined ? `（pageId ${pageId}）` : "后续操作拿句柄即可。"}\n${text.slice(0, 1500)}`, { handle, pageId, server: BROWSER_SERVER });
+        const handle = handleFor(pageId);
+        return textResult(`已打开 ${params.url}，句柄 ${handle}。（pageId ${pageId}）\n${opened.text.slice(0, 1500)}`, { handle, pageId, server: BROWSER_SERVER });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (isLoadTimeout(message)) {
           // 新页在等 load 之前就已建好并选中：句柄照发，不然模型拿不到这张页，只会再开一张。
-          let listing = "";
-          try { listing = (await callBrowser(pi.events, "list_pages", {}, signal, sessionId)).text; } catch { /* 下面按未加载处理 */ }
+          const listing = await tryListPages(signal);
           const pageId = selectedPageId(listing);
-          const handle = newHandle(pageId);
+          if (pageId === undefined) {
+            return textResult("打开超时，暂时拿不到页面编号。不要再开新页，稍后用 tabs 确认页面并获取句柄。", { error: "open_slow", message }, true);
+          }
+          const handle = handleFor(pageId);
           const state = await currentState(pi.events, pageId, signal, sessionId);
           if (navigationCommitted(listedPageUrl(listing, pageId), params.url)) {
             return textResult(`已打开 ${params.url}，句柄 ${handle}。页面主体已可用，部分图片或脚本还在加载，可以直接继续操作。\n--- 当前页面 ---\n${state}`, { handle, pageId, server: BROWSER_SERVER, slowLoad: true });
@@ -256,18 +315,18 @@ export default function browserActExtension(pi: ExtensionAPI): void {
       const pageId = resolvePageId(params.handle, params.pageId);
       const args: Record<string, unknown> = { url: params.url };
       if (pageId !== undefined) args.pageId = pageId;
-      let before: string | undefined;
-      try { before = listedPageUrl((await callBrowser(pi.events, "list_pages", {}, signal, sessionId)).text, pageId); } catch { /* 拿不到旧地址只是少一个判断依据 */ }
+      const before = listedPageUrl(await tryListPages(signal), pageId);
       try {
         const { text } = await callBrowser(pi.events, "navigate_page", args, signal, sessionId);
         const state = await currentState(pi.events, pageId, signal, sessionId);
         return textResult(`导航完成。\n${text.slice(0, 1000)}\n--- 当前页面 ---\n${state}`, { handle: params.handle, pageId });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        const missing = missingPage(message, pageId);
+        if (missing) return missing;
         const state = await currentState(pi.events, pageId, signal, sessionId);
         if (isLoadTimeout(message)) {
-          let current: string | undefined;
-          try { current = listedPageUrl((await callBrowser(pi.events, "list_pages", {}, signal, sessionId)).text, pageId); } catch { /* 按未提交处理 */ }
+          const current = listedPageUrl(await tryListPages(signal), pageId);
           if (navigationCommitted(current, params.url, before)) {
             return textResult(`导航完成：页面主体已可用（${current}），部分图片或脚本还在加载，可以直接继续操作。\n--- 当前页面 ---\n${state}`, { handle: params.handle, pageId, slowLoad: true });
           }
@@ -299,6 +358,8 @@ export default function browserActExtension(pi: ExtensionAPI): void {
         return textResult(`点击完成。\n${text.slice(0, 800)}\n--- 当前页面 ---\n${state}`, { handle: params.handle, pageId });
       } catch (error) {
         const first = error instanceof Error ? error.message : String(error);
+        const missing = missingPage(first, pageId);
+        if (missing) return missing;
         const dialog = pendingDialogNotice(first);
         if (dialog) return textResult(dialog, { dialog: true, handle: params.handle, pageId });
         // uid 过期是最常见的失败：重取一次快照交出去，让模型用新快照里的 uid 再点。
@@ -342,6 +403,8 @@ export default function browserActExtension(pi: ExtensionAPI): void {
         return textResult(`输入完成。\n${text.slice(0, 500)}\n--- 当前页面 ---\n${state}`, { handle: params.handle, pageId });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        const missing = missingPage(message, pageId);
+        if (missing) return missing;
         const dialog = pendingDialogNotice(message);
         if (dialog) return textResult(dialog, { dialog: true, handle: params.handle, pageId });
         const state = await currentState(pi.events, pageId, signal, sessionId);
@@ -361,13 +424,18 @@ export default function browserActExtension(pi: ExtensionAPI): void {
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, signal) {
       try {
-        const { tabs } = await bridgeRequest<{ tabs: BrowserTabInfo[] }>("tabs", sessionId);
-        if (!tabs.length) return textResult("这个对话里还没有打开的网页。要看网页就用 open 打开。", { tabs });
-        // 新开的页面刚出现在浏览器里时，页面列表可能要等一下才列得到。
+        const scope = sessionId;
+        // 新建、跳转或关闭可能发生在两次读取之间。只复核一次，同时更新两侧，避免反复匹配过期的网址。
+        let tabs: BrowserTabInfo[] = [];
         let ids: Array<number | undefined> = [];
-        for (let attempt = 0; attempt < 10; attempt += 1) {
-          if (attempt) await new Promise((resolve) => setTimeout(resolve, 200));
-          ids = pageIdsForTabs((await callBrowser(pi.events, "list_pages", {}, signal, sessionId)).text, tabs);
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (attempt) await delay(100, undefined, { signal });
+          tabs = await readBrowserTabs(scope, signal);
+          if (!tabs.length) {
+            handleToPage.clear();
+            return textResult("这个对话里还没有打开的网页。要看网页就用 open 打开。", { tabs });
+          }
+          ids = pageIdsForTabs(await callBrowser(pi.events, "list_pages", {}, signal, scope), tabs);
           if (ids.every((id) => id !== undefined)) break;
         }
         // 对不上编号的不给句柄：没有编号的句柄会落到「当前选中的页」上，可能是另一张。

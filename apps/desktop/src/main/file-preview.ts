@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import type { FilePreviewDocument, OpenFilePreviewInput, OpenFilePreviewResult } from "../shared/desktop-api";
 import { editableState } from "./file-edit";
+import { DESKTOP_VIDEO_PREFIX, REMOTE_VIDEO_PREFIX, inspectVideo, missingVideo, streamVideo, type PreviewVideo, type VideoReply } from "./video-preview";
 
 const TEXT_EXTENSIONS = new Set([
   "", ".txt", ".log", ".md", ".mdx", ".markdown", ".json", ".jsonc", ".jsonl", ".ndjson", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv",
@@ -39,13 +40,11 @@ const isCompressedLog = (path: string): boolean => /\.(?:jsonl|ndjson|log)(?:\.1
  * 谁在看这份预览，以及文件变了要把新内容送到哪里去。
  *
  * 桌面窗口是一份 WebContents，手机远程端不是——它在这台机器上没有自己的
- * WebContents，更新得沿着远程连接广播回去。预览本身两边完全一样（内容是主进程读
- * 出来直接放进返回值里的），差的只是这一条回程，所以把回程抽出来，远程就不必再被
- * 挡在门外。
+ * WebContents，更新得沿着发起预览的远程连接送回去。
  */
 export interface PreviewOwner {
   /** 关预览时用来认人：只有开这份预览的人能关它。 */
-  id: number;
+  id: number | string;
   alive(): boolean;
   send(document: FilePreviewDocument): void;
   /**
@@ -86,6 +85,7 @@ interface PreviewRecord {
   releaseOwner?: () => void;
   watcher?: FSWatcher;
   document?: FilePreviewDocument;
+  video?: PreviewVideo;
 }
 
 export interface SafePreviewPath {
@@ -105,6 +105,7 @@ export function previewKind(path: string, forceText: boolean): FilePreviewDocume
   const extension = extname(path).toLowerCase();
   if (isCompressedLog(path)) return "text";
   if (!forceText && extension === ".pdf") return "pdf";
+  if (!forceText && extension === ".mp4") return "video";
   if (!forceText && imageMimeType(path)) return "image";
   if (!forceText && [".md", ".mdx", ".markdown"].includes(extension)) return "markdown";
   if (!forceText && [".html", ".htm"].includes(extension)) return "html";
@@ -112,9 +113,31 @@ export function previewKind(path: string, forceText: boolean): FilePreviewDocume
   return undefined;
 }
 
+async function readVideo(record: PreviewRecord): Promise<FilePreviewDocument> {
+  const video = await inspectVideo(record.path, record.video);
+  if (previews.get(record.id) !== record) throw new Error("预览已关闭。");
+  if (video === record.video && record.document) return record.document;
+  record.video?.source.abort();
+  record.video = video;
+  const prefix = typeof record.owner.id === "string" ? REMOTE_VIDEO_PREFIX : DESKTOP_VIDEO_PREFIX;
+  const document: FilePreviewDocument = {
+    id: record.id, path: record.path, name: basename(record.path), kind: "video",
+    content: `${prefix}${record.id}/${randomUUID()}.mp4`,
+    truncated: false, updatedAt: Date.now(), mtimeMs: video.stats.mtimeMs, editable: false,
+  };
+  if (!record.forceText) return document;
+  // The file tree also offers an explicit text view. Never read the entire MP4 there either.
+  const { body, status } = await streamVideo(record.path, video, "GET", video.stats.size ? `bytes=0-${TEXT_PREVIEW_LIMIT - 1}` : undefined);
+  if (status >= 400) throw new Error("无法读取视频文件。");
+  let content = "";
+  if (body) for await (const chunk of body.setEncoding("utf8")) content += chunk;
+  return { ...document, kind: "text", content, truncated: video.stats.size > TEXT_PREVIEW_LIMIT, readOnlyReason: "视频文件只能查看。" };
+}
+
 async function readPreview(record: PreviewRecord): Promise<FilePreviewDocument> {
   const kind = previewKind(record.path, record.forceText);
   if (!kind) throw new Error("此文件类型暂不支持预览。");
+  if (extname(record.path).toLowerCase() === ".mp4") return readVideo(record);
   const [stored, stats] = await Promise.all([readFile(record.path), stat(record.path)]);
   const compressed = isCompressedLog(record.path);
   if (compressed && stored.byteLength > EMBEDDED_PREVIEW_LIMIT) throw new Error("压缩日志超过 20 MB，暂不支持预览。");
@@ -147,6 +170,7 @@ async function readPreview(record: PreviewRecord): Promise<FilePreviewDocument> 
 function closePreviewRecord(id: string): void {
   const record = previews.get(id);
   if (!record) return;
+  record.video?.source.abort();
   record.watcher?.close();
   record.releaseOwner?.();
   record.releaseOwner = undefined;
@@ -155,7 +179,9 @@ function closePreviewRecord(id: string): void {
 
 async function updatePreview(record: PreviewRecord): Promise<void> {
   try {
-    record.document = await readPreview(record);
+    const next = await readPreview(record);
+    if (previews.get(record.id) !== record || next === record.document) return;
+    record.document = next;
     if (!record.owner.alive()) {
       closePreviewRecord(record.id);
       return;
@@ -166,8 +192,7 @@ async function updatePreview(record: PreviewRecord): Promise<void> {
   }
 }
 
-async function createPreviewRecord(owner: PreviewOwner, input: OpenFilePreviewInput, resolvePath: PreviewPathResolver): Promise<FilePreviewDocument> {
-  const target = await resolvePath(input);
+async function createPreviewRecord(owner: PreviewOwner, input: OpenFilePreviewInput, target: SafePreviewPath): Promise<FilePreviewDocument> {
   const id = randomUUID();
   const record: PreviewRecord = {
     id,
@@ -178,6 +203,7 @@ async function createPreviewRecord(owner: PreviewOwner, input: OpenFilePreviewIn
   previews.set(id, record);
   try {
     record.document = await readPreview(record);
+    if (!owner.alive() || previews.get(id) !== record) throw new Error("预览已关闭。");
     record.watcher = watch(dirname(record.path), { persistent: false }, (_event, filename) => {
       if (!filename || filename.toString() === basename(record.path)) void updatePreview(record);
     });
@@ -196,15 +222,33 @@ export async function openFilePreview(
 ): Promise<OpenFilePreviewResult> {
   const target = await resolvePath(input);
   if (previewKind(target.path, Boolean(input.forceText))) {
-    return { opened: true, document: await createPreviewRecord(owner, input, resolvePath) };
+    return { opened: true, document: await createPreviewRecord(owner, input, target) };
   }
   return { opened: false, actions: ["reveal", "force-text", "trash"] };
 }
 
-export function closeFilePreview(ownerId: number, id: string): void {
+export function closeFilePreview(ownerId: PreviewOwner["id"], id: string): void {
   const record = previews.get(id);
   if (!record || record.owner.id !== ownerId) return;
   closePreviewRecord(id);
+}
+
+export function closeOwnerFilePreviews(ownerId: PreviewOwner["id"]): void {
+  for (const record of previews.values()) {
+    if (record.owner.id === ownerId) closePreviewRecord(record.id);
+  }
+}
+
+/** Resolve only active preview capabilities. A URL never supplies a filesystem path. */
+export async function previewVideoRequest(
+  channel: "desktop" | "remote", url: string, method: string, range?: string, signal?: AbortSignal,
+): Promise<VideoReply> {
+  const prefix = channel === "desktop" ? DESKTOP_VIDEO_PREFIX : REMOTE_VIDEO_PREFIX;
+  if (!url.startsWith(prefix)) return missingVideo();
+  const record = previews.get(url.slice(prefix.length, url.indexOf("/", prefix.length)));
+  if (!record?.video || record.document?.kind !== "video" || record.document.content !== url
+    || (typeof record.owner.id === "string") !== (channel === "remote") || !record.owner.alive()) return missingVideo();
+  return streamVideo(record.path, record.video, method, range, signal);
 }
 
 export function closeAllFilePreviews(): void {

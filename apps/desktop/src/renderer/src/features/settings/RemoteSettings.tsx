@@ -186,7 +186,7 @@ export function RemoteSettings(): React.JSX.Element {
             <h4>Tailscale 怎么用</h4>
             <ol>
               <li>{hostLabel} 和手机各装一个 Tailscale，登录同一个账号。</li>
-              <li>切到这个模式并开启远程控制，CoilCoil 会自动监听这台 {hostLabel} 的私有网络地址。</li>
+              <li>切到这个模式并开启远程控制，Spark Agent 会自动监听这台 {hostLabel} 的私有网络地址。</li>
               <li>
                 手机浏览器打开 <code>http://{state.tailscaleAddress ?? `<${hostLabel} 的 Tailscale 地址>`}:{state.port}</code>
                 {state.tailscaleAddress ? null : "（当前没检测到 Tailscale 地址，装好并登录后回到这里）"}
@@ -311,7 +311,7 @@ export function RemoteSettings(): React.JSX.Element {
       <section className="remote-section">
         <h3>休眠策略</h3>
         <p className="remote-lead">
-          {hostLabel} 睡着了就没人回应手机。开启后 CoilCoil 会声明系统不得进入闲置休眠——系统不需要额外授权，屏幕仍然可以照常息屏。
+          {hostLabel} 睡着了就没人回应手机。开启后 Spark Agent 会声明系统不得进入闲置休眠——系统不需要额外授权，屏幕仍然可以照常息屏。
         </p>
         <Field className="remote-check">
           <Checkbox look="plain" className="remote-check-input"

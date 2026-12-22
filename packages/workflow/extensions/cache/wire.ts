@@ -77,13 +77,15 @@ export function planCache(
   features: { tools?: boolean; parameters?: unknown } = {},
 ): WirePlan | undefined {
   if (!object(input) || !Array.isArray(input.messages)) return undefined;
-  const original = structuredClone(input);
-  const existing = controls(original);
+  const payload = structuredClone(input);
+  const existing = controls(payload);
   const configurations = [...existing.tools, ...existing.system, ...existing.messages, existing.automatic].filter(object);
-  const preservedPolicy = ttl > 0 && (original.cache_control !== undefined || configurations.some((control) =>
+  const preservedPolicy = ttl > 0 && (payload.cache_control !== undefined || configurations.some((control) =>
     Object.keys(control).some((key) => key !== "type" && key !== "ttl")
     || control.type !== "ephemeral" || (control.ttl === "1h" ? 3_600_000 : 300_000) !== ttl));
-  const payload = structuredClone(input);
+  // Normalization replaces top-level arrays and creates new blocks. Keep their
+  // original references for caller-owned policies without cloning history twice.
+  const original = preservedPolicy ? { ...payload } : undefined;
   // Remove only protocol markers, never schema properties or nested tool result data.
   delete payload.cache_control;
   if (Array.isArray(payload.tools)) payload.tools = payload.tools.map(unmarked);
@@ -120,7 +122,7 @@ export function planCache(
   const warm = new Set(previous.filter((point) => now >= point.at && now - point.at < point.ttl - 10_000).map((point) => point.hash));
   const parent = [...candidates].reverse().find((point) => warm.has(point.hash));
   const tail = purpose === "conversation" ? candidates.at(-1) : undefined;
-  if (preservedPolicy) {
+  if (original) {
     // Respect caller-owned mixed TTL, scope and automatic policies. Do not add
     // markers or silently promote a cheap 5m conversation suffix to 1h.
     const points = candidates.flatMap(({ value: _value, ...point }) => {

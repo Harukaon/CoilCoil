@@ -15,68 +15,40 @@ import {
   type PlanApprovalState,
   type ProjectSnapshot,
   type SessionModelSelection,
+  type SessionRole,
   type SessionSnapshot,
   type SessionSummary,
   type ThinkingLevel,
 } from "@coilcoil/runtime-protocol";
 import { existsSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { fileHistoryExtension } from "./runtime-checkpoints.js";
-import { SessionListingCache } from "./session-listing-cache.js";
-import { listSessionsForCwd, type SessionListEntry } from "./session-index.js";
+import { readSessionHeaderCwd, type SessionListEntry } from "./session-index.js";
+import { sharedSessionIndexStore, type SessionIndexStore } from "./session-index-store.js";
+import { sessionSummary, subagentActivitiesFromPayload, titleFromText } from "./message-helpers.js";
+import { directoryNodes } from "./project-helpers.js";
 import {
-  sessionSummary,
-  subagentActivitiesFromPayload,
-  titleFromText,
-} from "./message-helpers.js";
-import {
-  directoryNodes,
-} from "./project-helpers.js";
-import {
-  FAST_STATE_EVENT,
-  GOAL_STATE_CHANNEL,
-  HIDDEN_AGENT_TOOLS,
-  PLAN_STATE_CHANNEL,
-  COMPACTION_EVENT,
-  CONTEXT_CLEARING_EVENT,
-  CONTEXT_CLEARING_SKIPPED_EVENT,
-  CONTEXT_SUMMARY_TRIM_EVENT,
-  MAX_CONTEXT_CLEARINGS,
-  RUNTIME_BRIDGE_COMMAND_EVENT,
-  RUNTIME_BRIDGE_REPLY_PREFIX,
-  RUNTIME_BRIDGE_STATE_EVENT,
-  SUBAGENT_ACTIVITY_CHANNEL,
-  projectMemoryStatusByCwd,
+  COMPACTION_EVENT, CONTEXT_CLEARING_EVENT, CONTEXT_CLEARING_SKIPPED_EVENT, CONTEXT_SUMMARY_TRIM_EVENT,
+  FAST_STATE_EVENT, GOAL_STATE_CHANNEL, MAX_CONTEXT_CLEARINGS, PLAN_STATE_CHANNEL,
+  RUNTIME_BRIDGE_STATE_EVENT, SUBAGENT_ACTIVITY_CHANNEL, projectMemoryStatusByCwd,
 } from "./runtime-constants.js";
 import { installSetupRpc } from "./runtime-setup-rpc.js";
+import { installWorkspaceChiefRpc, markChiefSessionManager, sessionRoleFromEntries } from "./runtime-chief-rpc.js";
 import { installMemoryStatusChannel } from "./runtime-memory-status.js";
 import { installWorkflowDiagnostics } from "./runtime-workflow-diagnostics.js";
 import { installBackgroundWaitState } from "./runtime-background-wait.js";
-import { contextClearingRecord } from "./runtime-state.js";
 import { sessionUsage } from "./session-values.js";
 import { installCompactionSettings } from "./compaction-settings.js";
 import { RuntimeMcpConfig } from "./runtime-mcp-config.js";
 import {
-  ActiveSession,
-  FastRuntimeState,
-  RuntimeBridgeState,
-  fastRuntimeState,
-  endedGoalPayload,
-  goalState,
-  planApprovalState,
-  runtimeBridgeState,
-  shutdownAgentSession,
+  ActiveSession, FastRuntimeState, RuntimeBridgeState, contextClearingRecord,
+  endedGoalPayload, fastRuntimeState, goalState, planApprovalState, runtimeBridgeState, shutdownAgentSession,
 } from "./runtime-state.js";
-import {
-  ensureInside,
-  errorDetail,
-  errorMessage,
-  safeRealPath,
-  isRecord,
-} from "./runtime-utils.js";
+import { ensureInside, errorDetail, errorMessage, isRecord, safeRealPath } from "./runtime-utils.js";
 import { rewriteSessionHeaderCwd } from "./session-relocation.js";
 import { systemPromptLayerFiles } from "./system-prompt-layers.js";
 import { installSessionRequestPolicy } from "./session-request-policy.js";
-import { configureSessionTools } from "./session-tools.js";
+import { applyInitialAgentMode, configureSessionTools, excludedToolsForRole } from "./session-tools.js";
 import { subscribeSessionDiagnostics } from "./session-diagnostics.js";
 import { requestDiagnosticExtension } from "@coilcoil/workflow/extensions/request-diagnostics.ts";
 import { CACHED_SESSION_REQUEST } from "@coilcoil/workflow/extensions/anthropic-cache-policy.js";
@@ -86,21 +58,17 @@ import {
 } from "./session-title.js";
 
 export abstract class RuntimeSessions extends RuntimeMcpConfig {
-  private readonly sessionListings = new SessionListingCache<SessionListEntry>();
+  protected sessionIndexStore(): SessionIndexStore {
+    return sharedSessionIndexStore(this.sessionDir, join(this.agentDir, "session-index-cache.json"));
+  }
 
   /**
-   * The session list, read from disk only when disk has changed.
-   *
-   * Pi's listing streams every line of every session file, which on a few
-   * hundred conversations is most of a second — and opening a workspace asks
-   * for it several times over. See `session-listing-cache.ts`.
+   * The session list, backed by a shared per-file incremental & disk-persisted
+   * index so changing one active session never re-parses gigabytes of unchanged
+   * historical transcripts across all workspaces.
    */
   protected listSessionInfos(resolvedCwd: string): Promise<SessionListEntry[]> {
-    return this.sessionListings.list(
-      resolvedCwd,
-      this.sessionDir,
-      () => listSessionsForCwd(this.sessionDir, resolvedCwd),
-    );
+    return this.sessionIndexStore().listForCwd(resolvedCwd);
   }
 
   async listSessions(cwd: string): Promise<SessionSummary[]> {
@@ -317,10 +285,33 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
     return this.installSession(resolvedCwd, SessionManager.create(resolvedCwd, this.sessionDir), selection, agentMode);
   }
 
+  async createChiefSession(cwd: string, selection?: SessionModelSelection): Promise<SessionSnapshot> {
+    const resolvedCwd = safeRealPath(cwd);
+    if (!existsSync(resolvedCwd) || !statSync(resolvedCwd).isDirectory()) {
+      throw new Error(`Project directory does not exist: ${resolvedCwd}`);
+    }
+    const manager = markChiefSessionManager(SessionManager.create(resolvedCwd, this.sessionDir), resolvedCwd);
+    return this.installSession(resolvedCwd, manager, selection, "standard", "chief");
+  }
+
+  setActiveSessionTitle(name: string): void {
+    const nextName = name.replace(/[\r\n]+/g, " ").trim();
+    if (!nextName) return;
+    const active = this.requireActive();
+    active.titleManuallySet = true;
+    active.titlePending = false;
+    active.session.setSessionName(nextName);
+    active.session.sessionManager.appendCustomEntry(SESSION_TITLE_MANUAL_ENTRY_TYPE, { version: 1 });
+  }
+
   async openSession(cwd: string, sessionPath: string): Promise<SessionSnapshot> {
     const resolvedCwd = safeRealPath(cwd);
     const resolvedSession = ensureInside(this.sessionDir, sessionPath);
     if (!existsSync(resolvedSession)) throw new Error("所选会话已不存在。");
+    const headerCwd = await readSessionHeaderCwd(resolvedSession);
+    if (headerCwd && safeRealPath(headerCwd) !== resolvedCwd) {
+      throw new Error("所选会话不属于当前工作区。");
+    }
     return this.installSession(resolvedCwd, SessionManager.open(resolvedSession, this.sessionDir, resolvedCwd));
   }
 
@@ -329,7 +320,9 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
     sessionManager: SessionManager,
     initialModel?: SessionModelSelection,
     initialAgentMode?: AgentMode,
+    initialRole?: SessionRole,
   ): Promise<SessionSnapshot> {
+    const role = initialRole ?? sessionRoleFromEntries(sessionManager.getEntries());
     const timingEnabled = process.env.COILCOIL_RUNTIME_TIMING === "1";
     const timingStartedAt = Date.now();
     const timings: Record<string, number> = {};
@@ -469,6 +462,7 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
       }, compactionLogContext());
     });
     installWorkflowDiagnostics(eventBus, this.log);
+    this.installSubagentVisibility(eventBus);
     const memoryStatus = installMemoryStatusChannel(eventBus, {
       cwd,
       installedActive: () => installedActive,
@@ -569,7 +563,7 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
       // Excluding here rather than deactivating afterwards is what keeps the
       // guidelines out too: the system prompt is built during bindExtensions,
       // before any later `setActiveToolsByName` could take them back out.
-      excludeTools: [...HIDDEN_AGENT_TOOLS],
+      excludeTools: excludedToolsForRole(role),
     });
     markTiming("createAgentSession");
     installSessionRequestPolicy(created.session, modelRuntime, (request) => eventBus.emit(CACHED_SESSION_REQUEST, request), this.log, eventBus);
@@ -587,35 +581,8 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
       }
     } });
     markTiming("bindExtensions");
-    if (initialAgentMode) {
-      const requestId = `coilcoil-runtime-mode-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const replyChannel = `${RUNTIME_BRIDGE_REPLY_PREFIX}${requestId}`;
-      try {
-        await new Promise<void>((resolvePromise, rejectPromise) => {
-          const unsubscribe = eventBus.on(replyChannel, (raw) => {
-            if (!isRecord(raw)) return;
-            clearTimeout(timer);
-            unsubscribe();
-            if (raw.ok === true) resolvePromise();
-            else rejectPromise(new Error(typeof raw.error === "string" ? raw.error : "设置会话模式失败。"));
-          });
-          const timer = setTimeout(() => {
-            unsubscribe();
-            rejectPromise(new Error("设置会话模式超时。"));
-          }, 8_000);
-          eventBus.emit(RUNTIME_BRIDGE_COMMAND_EVENT, {
-            version: 1,
-            requestId,
-            method: "set-agent-mode",
-            agentMode: initialAgentMode,
-          });
-        });
-      } catch (error) {
-        await shutdownAgentSession(created.session, "quit").catch(() => undefined);
-        throw error;
-      }
-    }
-    await configureSessionTools(created.session, (model) => this.modelWithRuntimeOptions(model));
+    if (initialAgentMode) await applyInitialAgentMode(eventBus, created.session, initialAgentMode);
+    await configureSessionTools(created.session, (model) => this.modelWithRuntimeOptions(model), role);
 
     const reconstructed = this.reconstructState(created.session);
     const files = await directoryNodes(cwd);
@@ -633,6 +600,7 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
     // for safety; only a truly unnamed session may enter automatic naming.
     const titleManuallySet = titleMarkers.titleManuallySet || Boolean(created.session.sessionManager.getSessionName()?.trim());
     const active: ActiveSession = {
+      ...(role ? { role } : {}),
       cwd,
       session: created.session,
       unsubscribe: () => undefined,
@@ -673,6 +641,10 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
     // in place before any tool call, and per-session so a late request after
     // a switch answers for nobody. Every answer runs the panel's own method.
     installSetupRpc(this, eventBus, () => { this.requireActive(); });
+    if (role === "chief" && this.workspaceChiefHost) {
+      const watcherId = this.workspaceChiefWatcherId ?? created.session.sessionId;
+      installWorkspaceChiefRpc(this.workspaceChiefHost, eventBus, cwd, () => { this.requireActive(); }, watcherId);
+    }
     active.unsubscribe = subscribeSessionDiagnostics(created.session, this.log, cwd, (event) => this.handleSessionEvent(event));
     eventBus.on(SUBAGENT_ACTIVITY_CHANNEL, (raw) => {
       if (this.active !== active) return;

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateToolArguments, type Tool } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import auditPolicyExtension, { fallbackPurpose, normalizePurpose, purposeToleranceExtension } from "../extensions/audit-policy.ts";
+import auditPolicyExtension, { fallbackPurpose, normalizePurpose, purposeToleranceExtension, requestAuditProjection } from "../extensions/audit-policy.ts";
 import { bashParameters } from "../extensions/terminal/types.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
@@ -27,6 +27,7 @@ function harness(extension: (pi: ExtensionAPI) => void, tools: FakeTool[]) {
   const handlers = new Map<string, Handler[]>();
   const entries: Array<{ type: string; data: Record<string, unknown> }> = [];
   const pi = {
+    events: createEventBus(),
     on: (name: string, handler: Handler) => {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
@@ -43,7 +44,7 @@ function harness(extension: (pi: ExtensionAPI) => void, tools: FakeTool[]) {
   };
   const emit = (name: string, event: unknown): unknown[] =>
     (handlers.get(name) ?? []).map((handler) => handler(event, ctx));
-  return { emit, entries };
+  return { emit, entries, events: pi.events };
 }
 
 function validate(tool: FakeTool, args: Record<string, unknown>): Record<string, unknown> {
@@ -88,6 +89,28 @@ test("repeated payload patches serialize identically so cached prefixes stay sta
   emit("before_provider_request", { payload: first });
   emit("before_provider_request", { payload: second });
   assert.equal(JSON.stringify(first), JSON.stringify(second));
+});
+
+test("summary tool projection follows the current session and respects disabled auditing", (t) => {
+  const tool = strictTool();
+  const { emit, events } = harness(auditPolicyExtension, [tool]);
+  emit("session_start", {});
+  const project = requestAuditProjection(events)!;
+  const payload = () => ({ tools: [{ name: tool.name, input_schema: tool.parameters }] });
+  const on = payload();
+  project(on);
+  assert.deepEqual(on.tools[0].input_schema.required, ["command", "purpose"]);
+  assert.equal(requestAuditProjection(harness(purposeToleranceExtension, [tool]).events), undefined);
+  const state = Symbol.for("coilcoil-workflow.tool-purpose-policy-state");
+  const globals = globalThis as Record<PropertyKey, unknown>;
+  const previous = globals[state];
+  t.after(() => { if (previous === undefined) delete globals[state]; else globals[state] = previous; });
+  globals[state] = new Map([["*", false]]);
+  const off = payload();
+  project(off);
+  assert.deepEqual(off.tools[0].input_schema.required, ["command"]);
+  emit("session_shutdown", {});
+  assert.equal(requestAuditProjection(events), undefined);
 });
 
 test("a call without a purpose runs and is captioned from its arguments", () => {

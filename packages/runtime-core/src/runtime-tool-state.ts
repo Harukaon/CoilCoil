@@ -18,6 +18,7 @@ import {
   contentParts,
   extractExitCode,
   fileDiffDisplayText,
+  generatedToolImages,
   mapMessage,
   promptDocumentFromUnknown,
   messageTimestamp,
@@ -93,7 +94,7 @@ export abstract class RuntimeToolState extends RuntimeSessions {
     const promptDocumentsByEntryId = new Map<string, PromptDocument>();
     // `rawId` is kept because the tool-purpose audit entries are keyed by the id
     // the provider reported, not by the run id derived from it.
-    const calls = new Map<string, AssistantToolCall & { order: number; rawId: string; }>();
+    const calls = new Map<string, AssistantToolCall & { order: number; rawId: string; entryId: string }>();
     const purposes = restoredToolPurposes(session);
     // Replaying in branch order reproduces exactly the begin/end sequence the
     // live projection sees, so a restored session numbers repeated provider tool
@@ -129,7 +130,7 @@ export abstract class RuntimeToolState extends RuntimeSessions {
       for (const call of assistantToolCalls(rawMessage)) {
         const runId = toolRunIds.begin(call.id);
         if (calls.has(runId)) continue;
-        calls.set(runId, { ...call, id: runId, rawId: call.id, order: order++ });
+        calls.set(runId, { ...call, id: runId, rawId: call.id, entryId: entry.id, order: order++ });
       }
       if (rawMessage.role !== "toolResult") continue;
       const rawId = stringValue(rawMessage.toolCallId);
@@ -141,11 +142,13 @@ export abstract class RuntimeToolState extends RuntimeSessions {
       const failed = rawMessage.isError === true;
       tools.set(id, {
         id,
+        entryId: call?.entryId ?? entry.id,
         order: call?.order ?? order++,
         name,
         label: this.toolLabel(name, args, id, restoredPurposeFor(purposes, id, name), session.sessionId),
         args,
         output,
+        ...(name === "model_tasks" ? { images: generatedToolImages(rawMessage) } : {}),
         status: failed ? "failed" : "succeeded",
         startedAt: call?.timestamp ?? messageTimestamp(rawMessage),
         endedAt: messageTimestamp(rawMessage),
@@ -178,6 +181,7 @@ export abstract class RuntimeToolState extends RuntimeSessions {
       const output = ABANDONED_TOOL_OUTPUT;
       tools.set(call.id, {
         id: call.id,
+        entryId: call.entryId,
         order: call.order,
         name: call.name,
         label: this.toolLabel(call.name, call.args, call.id, restoredPurposeFor(purposes, call.id, call.name), session.sessionId),

@@ -1,4 +1,3 @@
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type, type Static } from "typebox";
 import type { WriteStream } from "node:fs";
 import type { IDisposable, IPty } from "node-pty";
@@ -23,10 +22,11 @@ export const CLEANUP_VERIFY_MS = 750;
 
 export const terminalParameters = Type.Object(
   {
-    action: StringEnum(["start", "read", "await", "send", "stop", "list"] as const),
+    action: Type.Enum(["start", "read", "await", "send", "stop", "list"], { type: "string" }),
     id: Type.Optional(Type.String({ description: "Terminal id or unique name" })),
     command: Type.Optional(Type.String({ description: "Command to run for action=start" })),
-    outputMode: Type.Optional(StringEnum(["screen", "log"] as const, {
+    outputMode: Type.Optional(Type.Enum(["screen", "log"], {
+      type: "string",
       description: "Output mode for action=start: screen merges TUI redraw frames; log preserves line output",
     })),
     cwd: Type.Optional(Type.String({ description: "Working directory for action=start" })),
@@ -38,16 +38,17 @@ export const terminalParameters = Type.Object(
       maximum: MAX_WAIT_TIMEOUT_MS,
       description: "Short foreground wait for read/start (capped at 10000ms), or process cleanup deadline for stop. Ignored by event-driven await; never a process lifetime timeout",
     })),
-    notifyOn: Type.Optional(StringEnum(["exit", "match", "stalled"] as const, {
+    notifyOn: Type.Optional(Type.Enum(["exit", "match", "stalled"], {
+      type: "string",
       description: "For action=start, notify when the process exits, waitFor matches, or output stalls",
     })),
     stalledMs: Type.Optional(Type.Integer({ minimum: 1_000, maximum: MAX_WAIT_TIMEOUT_MS })),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100_000 })),
     input: Type.Optional(Type.String({ description: "Text sent to the PTY for action=send" })),
     enter: Type.Optional(Type.Boolean({ description: "Append Enter after input for action=send" })),
-    key: Type.Optional(StringEnum([
+    key: Type.Optional(Type.Enum([
       "enter", "ctrl-c", "ctrl-d", "tab", "escape", "up", "down", "left", "right",
-    ] as const, { description: "Special key sent for action=send" })),
+    ], { type: "string", description: "Special key sent for action=send" })),
     force: Type.Optional(Type.Boolean({ description: "Immediately kill the process tree" })),
     clearExited: Type.Optional(Type.Boolean({ description: "For action=list, remove completed history" })),
     cols: Type.Optional(Type.Integer({ minimum: 20, maximum: 400 })),
@@ -83,7 +84,8 @@ export const bashParameters = Type.Object(
       maxLength: 500,
       description: "Regular expression that triggers an asynchronous notification when new output matches",
     })),
-    output_mode: Type.Optional(StringEnum(["screen", "log"] as const, {
+    output_mode: Type.Optional(Type.Enum(["screen", "log"], {
+      type: "string",
       description: "screen coalesces redraws; log preserves emitted lines",
     })),
     name: Type.Optional(Type.String({ maxLength: 60, description: "Optional memorable background shell name" })),
@@ -95,13 +97,15 @@ export const bashParameters = Type.Object(
 export type TerminalParameters = Static<typeof terminalParameters>;
 export type BashParameters = Static<typeof bashParameters>;
 export const monitorParameters = Type.Object({
-  action: Type.Optional(StringEnum(["start", "wait", "stop", "list"] as const, {
+  action: Type.Optional(Type.Enum(["start", "wait", "stop", "list"], {
+    type: "string",
     description: "start creates a monitor without suspending (default); wait suspends for existing monitors; stop cancels one; list inspects monitors",
   })),
   command: Type.Optional(Type.String({ minLength: 1, description: "Background watcher command for start; print only actionable changes, one event per line. Mutually exclusive with terminalId" })),
   terminalId: Type.Optional(Type.String({ description: "Observe an existing managed terminal without starting a new command" })),
   description: Type.Optional(Type.String({ maxLength: 200, description: "What result or change this monitor is waiting for" })),
-  event: Type.Optional(StringEnum(["exit", "output", "match"] as const, {
+  event: Type.Optional(Type.Enum(["exit", "output", "match"], {
+    type: "string",
     description: "Defaults to exit for an existing terminal, output for a new watcher command; match uses literal waitFor",
   })),
   waitFor: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "Literal output condition for event=match; process exit also reports a result" })),

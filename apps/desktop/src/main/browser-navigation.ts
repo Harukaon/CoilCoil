@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { WebContents } from "electron";
 
 const DEFAULT_BROWSER_URL = "about:blank";
 
@@ -60,4 +61,44 @@ export async function loadGuestUrl(guest: LoadableGuest, url: string): Promise<v
     if (guest.isDestroyed()) throw error;
     console.error("[browser] 页面没有加载完成", url, error);
   }
+}
+
+/** A user-opened link can accept input before its last image finishes. */
+export async function loadGuestDocument(guest: WebContents, url: string): Promise<void> {
+  let onReady!: () => void;
+  const ready = new Promise<void>((resolve) => { onReady = resolve; });
+  guest.once("dom-ready", onReady);
+  try {
+    await Promise.race([ready, loadGuestUrl(guest, url)]);
+  } finally {
+    if (!guest.isDestroyed()) guest.off("dom-ready", onReady);
+  }
+}
+
+/**
+ * Track main-document readiness independently of Chromium's network activity.
+ * Frames, same-document navigation and images must not keep a usable tab busy.
+ */
+export function watchBrowserNavigation(contents: WebContents, handlers: {
+  loading(value: boolean): void;
+  changed(): void;
+  committed(): void;
+}): void {
+  const ready = (): void => handlers.loading(false);
+  contents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) handlers.loading(true);
+  });
+  contents.on("dom-ready", ready);
+  contents.on("did-fail-load", (_event, code, _message, _url, mainFrame) => {
+    // ERR_ABORTED from a superseded navigation may arrive after the next one starts.
+    if (mainFrame && (code !== -3 || !contents.isLoadingMainFrame())) ready();
+  });
+  contents.on("did-stop-loading", ready);
+  contents.on("render-process-gone", ready);
+  contents.on("page-title-updated", handlers.changed);
+  contents.on("did-navigate-in-page", handlers.changed);
+  contents.on("did-navigate", () => {
+    handlers.committed();
+    handlers.changed();
+  });
 }

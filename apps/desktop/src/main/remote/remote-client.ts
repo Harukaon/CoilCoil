@@ -376,7 +376,7 @@ export function pairingPage(username?: string, platform: DesktopPlatform = "darw
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>登录 CoilCoil</title>
+<title>登录 Spark Agent</title>
 <style>
   :root { color-scheme: light dark; }
   body {
@@ -418,7 +418,7 @@ export function pairingPage(username?: string, platform: DesktopPlatform = "darw
   </div>
 
   <form id="form-code">
-    <p>在 ${hostLabel} 上的 CoilCoil 设置里查看六位配对码。用过一次就失效。</p>
+    <p>在 ${hostLabel} 上的 Spark Agent 设置里查看六位配对码。用过一次就失效。</p>
     <input class="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" required>
     <button class="go" type="submit">配对</button>
   </form>

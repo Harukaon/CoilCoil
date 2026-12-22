@@ -130,6 +130,11 @@ test("真实 runtime 通过 model setup RPC 保存、reload、拉取并测试服
         reasoning: true,
         input: ["text", "image"],
         thinkingLevelMap: { off: "off", high: "high" },
+      }, {
+        id: "gpt-6.2-astra",
+        name: "OpenAI: GPT-6.2 Astra ($$$$)",
+        contextWindow: 128000,
+        maxTokens: 4096,
       }],
       apiKey: "integration-secret",
     },
@@ -145,6 +150,11 @@ test("真实 runtime 通过 model setup RPC 保存、reload、拉取并测试服
   assert.equal(provider.models[0].contextWindow, 123456);
   assert.equal(provider.models[0].maxTokens, 4096);
   assert.deepEqual(provider.models[0].input, ["text", "image"]);
+  const astra = provider.models.find((model: { id: string }) => model.id === "gpt-6.2-astra");
+  assert.equal(astra?.name, "GPT-6.2 Astra");
+  assert.equal(astra?.contextWindow, 128000);
+  assert.equal((await runtime.getConfiguration()).models.find((model) =>
+    model.provider === "integration-provider" && model.id === "gpt-6.2-astra")?.name, "GPT-6.2 Astra");
   assert.doesNotMatch(JSON.stringify(listed), /integration-secret/);
   assert.match(await readFile(join(root, "agent", "auth.json"), "utf8"), /integration-secret/);
 
@@ -168,6 +178,7 @@ test("真实 runtime 通过 model setup RPC 保存、reload、拉取并测试服
   });
   assert.equal(fetched.isError, false, fetched.content[0]?.text ?? "");
   const fetchedModel = fetched.details.result?.models?.[0];
+  assert.equal(fetchedModel.name, "Upstream Model");
   assert.equal(fetchedModel.contextWindow, 200000);
   assert.equal(fetchedModel.maxTokens, 12000);
   assert.deepEqual(fetchedModel.input, ["text", "image"]);

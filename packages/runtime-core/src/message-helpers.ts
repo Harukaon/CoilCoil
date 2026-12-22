@@ -8,6 +8,7 @@ import {
   type PromptDocument,
   type PromptPart,
   type PromptImage,
+  type SessionRole,
   type SessionSummary,
   type SubagentActivity,
   type SubagentTimelineEntry,
@@ -86,6 +87,13 @@ export function contentParts(content: unknown): { text: string; thinking: string
     }
   }
   return { text: text.join("\n"), thinking: thinking.join("\n"), images };
+}
+
+export function generatedToolImages(result: unknown): PromptImage[] | undefined {
+  if (!isRecord(result) || !isRecord(result.details)) return undefined;
+  const { images } = contentParts(result.details.generatedImages);
+  const supported = images.filter(({ mimeType }) => /^image\/(png|jpe?g|webp|gif|avif)$/i.test(mimeType));
+  return supported.length ? supported.map((image, index) => ({ ...image, id: `generated-${index}`, name: `生成的图片 ${index + 1}` })) : undefined;
 }
 
 const LEGACY_ELEMENT_IMAGE = /<image\b[^>]*\bname=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/image\s*>/gi;
@@ -379,6 +387,7 @@ export function mapMessage(message: unknown, id: string, order: number, entryId?
     const split = splitInlineThinking(parts.text, parts.thinking);
     return {
       id,
+      entryId,
       order,
       role: "assistant",
       model: provider && modelId ? { provider, id: modelId } : undefined,
@@ -417,6 +426,7 @@ export function mapMessage(message: unknown, id: string, order: number, entryId?
     const customType = stringValue(message.customType);
     return {
       id,
+      entryId,
       order,
       role: "system",
       text: parts.text,
@@ -577,10 +587,13 @@ export async function preparePromptImages(images: PromptImage[] | undefined): Pr
 export type SessionSummarySource = Pick<
   SessionInfo,
   "id" | "path" | "cwd" | "name" | "firstMessage" | "created" | "modified" | "messageCount"
->;
+> & {
+  role?: SessionRole;
+};
 
 export function sessionSummary(info: SessionSummarySource): SessionSummary {
   return {
+    ...(info.role ? { role: info.role } : {}),
     id: info.id,
     path: info.path,
     cwd: info.cwd,

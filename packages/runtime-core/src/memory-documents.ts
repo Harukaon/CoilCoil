@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { MemoryDocumentSnapshot } from "@coilcoil/runtime-protocol";
+import { memoryNoteFiles, processedInputs } from "@coilcoil/workflow/extensions/memory-jottings.js";
+import type { ProjectMemoryPaths } from "@coilcoil/workflow/extensions/memory-settings.js";
 
 /** The index file every project's memory starts from, inside its own folder of the store. */
 export const PROJECT_MEMORY_FILE = "MEMORY.md";
@@ -8,14 +10,20 @@ export const PROJECT_MEMORY_FILE = "MEMORY.md";
 /** Memory bodies live one file each in this subfolder; the index only points at them. */
 export const PROJECT_MEMORY_ENTRIES_DIR = "memories";
 
-/** Uncurated notes are shown separately from the long-term index and bodies. */
-export function listMemoryJottings(directory: string, projectName: string): MemoryDocumentSnapshot[] {
-  if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".md"))
-    .map((entry) => entry.name).sort()
-    .map((name) => readMemoryDocument("project", name.replace(/\.md$/i, ""), join(directory, name),
-      directory, 0, undefined, projectName, "jotting"));
+export async function listMemoryJottings(paths: ProjectMemoryPaths): Promise<MemoryDocumentSnapshot[]> {
+  // Keep notes readable even if their review ledger cannot be read.
+  const reviewed = await processedInputs(paths).catch(() => undefined);
+  const documents: MemoryDocumentSnapshot[] = [];
+  for await (const note of memoryNoteFiles(paths)) {
+    const content = note.content.toString("utf8");
+    documents.push({
+      scope: "project", kind: "jotting", projectName: paths.projectName,
+      label: basename(note.path).replace(/\.md$/i, ""), filePath: note.path, directory: paths.notesDir,
+      exists: true, content, contentChars: Array.from(content).length, maxChars: 0,
+      reviewStatus: reviewed ? (reviewed[note.path] === note.revision ? "reviewed" : "pending") : "unknown",
+    });
+  }
+  return documents;
 }
 
 /** Where the background summarizer keeps its per-project turn counter. */

@@ -100,6 +100,7 @@ export async function startMockGateway({ port = 0, log } = {}) {
       const system = textOf(body.messages?.find((message) => message.role === "system")?.content);
       appendFileSync(log, `${JSON.stringify({
         at: new Date().toISOString(),
+        model: body.model, serviceTier: body.service_tier,
         tools: (body.tools ?? []).map((tool) => tool.function?.name),
         system: system.slice(0, 200),
         systemTail: system.slice(-400),

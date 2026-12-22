@@ -4,12 +4,11 @@ import type {
   RuntimeConfiguration,
   SessionNamingConfiguration,
   SubagentConfiguration,
-  SubagentProfileModels,
 } from "@coilcoil/runtime-protocol";
 import { Select, type SelectOption } from "../../ui/Select";
 import { toastError, toastSuccess } from "../../ui/toast";
-import { chosenSubagentModel, subagentBlurb, subagentModelsToSave, subagentTitle } from "../runtime/subagentProfiles";
-import { useSubagentProfiles } from "../runtime/useSubagentProfiles";
+import { chosenSubagentModel, subagentBlurb, subagentModelsToSave, subagentTitle } from "../subagents/subagentProfiles";
+import { useSubagentProfiles } from "../subagents/useSubagentProfiles";
 
 function modelOptions(configuration?: RuntimeConfiguration): SelectOption[] {
   const models = configuration?.models.filter((model) => model.configured) ?? [];
@@ -25,8 +24,8 @@ function modelOptions(configuration?: RuntimeConfiguration): SelectOption[] {
 }
 
 export function OnboardingAgentSetup({ configuration, runtimeId }: { configuration?: RuntimeConfiguration; runtimeId?: string }): React.JSX.Element {
-  const [models, setModels] = useState<SubagentProfileModels>({});
   const profileList = useSubagentProfiles(runtimeId, undefined);
+  const { models, setModels } = profileList;
   const [namingModel, setNamingModel] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -37,12 +36,8 @@ export function OnboardingAgentSetup({ configuration, runtimeId }: { configurati
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void Promise.all([
-      window.coilcoil.request<SubagentConfiguration>({ type: "get_subagent_configuration" }, runtimeId),
-      window.coilcoil.request<SessionNamingConfiguration>({ type: "get_session_naming_configuration" }, runtimeId),
-    ]).then(([subagent, naming]) => {
+    void window.coilcoil.request<SessionNamingConfiguration>({ type: "get_session_naming_configuration" }, runtimeId).then((naming) => {
       if (cancelled) return;
-      setModels(subagent?.models ?? {});
       setNamingModel(naming?.model ?? "");
     }).catch((caught) => {
       if (!cancelled) toastError(caught instanceof Error ? caught.message : String(caught));
@@ -81,7 +76,7 @@ export function OnboardingAgentSetup({ configuration, runtimeId }: { configurati
         <header>
           <strong>子 Agent 模型</strong>
           <small>给不同职责单独指定模型；留空则不启用该 profile。</small>
-          {profileList.error ? <small>读取子 Agent 列表失败：{profileList.error}</small> : null}
+          {profileList.error ? <small>读取子 Agent 配置失败：{profileList.error} <button className="secondary-button" type="button" onClick={() => void profileList.reload()}>重试</button></small> : null}
         </header>
         <div className="onboarding-agent-list">
           {profileList.profiles.map((profile) => (
@@ -115,7 +110,7 @@ export function OnboardingAgentSetup({ configuration, runtimeId }: { configurati
       </section>
 
       <div className="onboarding-config-actions">
-        <button className="onboarding-inline-save" type="button" disabled={saving} onClick={() => void save()}>
+        <button className="onboarding-inline-save" type="button" disabled={saving || profileList.loading || Boolean(profileList.error)} onClick={() => void save()}>
           {saving ? <LoaderCircle className="spin" size={13} /> : <Save size={13} />}
           {saved ? "已保存" : "保存配置"}
         </button>

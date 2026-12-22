@@ -1,14 +1,11 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import {
-  type PromptImage,
-  type PromptDocument,
-  type SubagentActivity,
-} from "@coilcoil/runtime-protocol";
+import type { PromptDocument, PromptImage, SubagentActivity } from "@coilcoil/runtime-protocol";
 import {
   assistantToolCalls,
   contentParts,
   extractExitCode,
   fileDiffDisplayText,
+  generatedToolImages,
   mapMessage,
   matchPendingUserPrompt,
   preparePromptImages,
@@ -32,9 +29,7 @@ import {
   MAX_TERMINAL_OUTPUT,
   RESPONSE_METRICS_ENTRY_TYPE,
 } from "./runtime-constants.js";
-import {
-  summaryEventFromEntry,
-} from "./runtime-inspection.js";
+import { previousTranscriptEntryId, summaryEventFromEntry } from "./runtime-inspection.js";
 import {
   ActiveSession,
   planApprovalState,
@@ -114,6 +109,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
             kind: "compaction",
             status: "running",
             timestamp: Date.now(),
+            previousEntryId: previousTranscriptEntryId(active.session.sessionManager?.getBranch() ?? []),
             active: true,
             reason: event.reason,
           };
@@ -123,11 +119,11 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
           this.publishRuntimeInspection(active);
           break;
         case "compaction_end": {
-          const leaf = active.session.sessionManager.getLeafEntry();
           const branch = active.session.sessionManager.getBranch();
-          const activeIds = new Set(branch.map((entry) => entry.id));
-          const persisted = leaf ? summaryEventFromEntry(leaf, activeIds, branch) : undefined;
           if (event.result) {
+            // Extension hooks may have appended metadata after the compaction.
+            const entry = branch.filter((item) => item.type === "compaction" && item.summary === event.result?.summary).at(-1);
+            const persisted = entry && summaryEventFromEntry(entry, new Set(branch.map((item) => item.id)), branch);
             active.summaryActivity = {
               ...(persisted ?? active.summaryActivity ?? {
                 id: `compaction-${active.sessionRevision}-${Date.now()}`,
@@ -140,18 +136,19 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
               summary: event.result.summary,
               tokensBefore: event.result.tokensBefore,
               estimatedTokensAfter: event.result.estimatedTokensAfter,
-              firstKeptEntryId: event.result.firstKeptEntryId,
+              firstKeptEntryId: persisted?.firstKeptEntryId ?? event.result.firstKeptEntryId,
               willRetry: event.willRetry,
             };
           } else {
             active.summaryActivity = {
-              ...(active.summaryActivity ?? {
+              ...(active.summaryActivity?.status === "running" ? active.summaryActivity : {
                 id: `compaction-${active.sessionRevision}-${Date.now()}`,
                 kind: "compaction" as const,
                 timestamp: Date.now(),
                 active: true,
               }),
               status: event.aborted ? "aborted" : "failed",
+              previousEntryId: previousTranscriptEntryId(branch),
               reason: event.reason,
               error: event.errorMessage,
               willRetry: event.willRetry,
@@ -235,6 +232,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
           break;
         case "entry_appended":
           recordRuntimeUsageEntry(event.entry, active);
+          if (event.entry.type === "usage" && event.entry.kind === "cache_warm") this.publishRuntimeInspection(active);
           if (event.entry.type === "message" && event.entry.message.role === "user") {
             const correlatedId = active.activeUserId ?? active.lastUserId;
             if (correlatedId) active.messageIds.set(event.entry.message, correlatedId);
@@ -251,9 +249,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
               active.responseMetricsHistory = [...active.responseMetricsHistory, metrics].slice(-60);
             }
             const usage = sessionUsage(active.session, active.contextClearings);
-            // Pi emits this custom entry from message_end immediately before it
-            // persists the assistant message. Include that just-finished response
-            // so the UI is live without double-counting later session snapshots.
+            // Include the response Pi has measured but has yet to persist.
             const tokenUsage = metrics
               ? usageIncludingPendingResponse(usage.tokenUsage, metrics)
               : usage.tokenUsage;
@@ -430,9 +426,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
           break;
         }
         case "tool_execution_end": {
-          // Closing the run here is what lets a provider that restarts its tool
-          // call ids every turn (`call_0`, `call_1`, … on OpenAI-compatible chat
-          // completions) start a fresh card instead of overwriting this one.
+          // Close the run before the provider can reuse its call ID.
           const runId = active.toolRunIds.end(event.toolCallId);
           const tool = active.tools.get(runId) ?? {
             id: runId,
@@ -445,6 +439,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
             startedAt: Date.now(),
           };
           tool.output = clampText(fileDiffDisplayText(event.result) ?? toolResultText(event.result), MAX_TERMINAL_OUTPUT);
+          if (tool.name === "model_tasks") tool.images = generatedToolImages(event.result);
           tool.status = event.isError ? "failed" : "succeeded";
           tool.endedAt = Date.now();
           active.tools.set(tool.id, tool);
@@ -600,6 +595,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
     // A stop belongs to the prompt it was pressed against, never to this one.
     active.abortOnStart = false;
     active.aborting = false;
+    active.lastPromptError = undefined;
     this.promptStarting = true;
     this.publishRunning(true, "prompt_starting", { queued });
     try {
@@ -625,6 +621,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
           this.rejectClientMessage(active, clientMessageId);
         }
       }).catch((error) => {
+        active.lastPromptError = errorMessage(error);
         this.log.error("prompt", "prompt_failed", error, { clientMessageId, queued });
         if (clientMessageId && queued) this.removeQueuedPrompt(active, clientMessageId);
         this.rejectClientMessage(active, clientMessageId);
@@ -641,6 +638,7 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
         else this.log.info("run-state", "run_state_held", { reason: "prompt_finished", streaming: true });
       });
     } catch (error) {
+      active.lastPromptError = errorMessage(error);
       this.promptStarting = false;
       throw error;
     }
@@ -677,11 +675,12 @@ export abstract class RuntimeSessionEvents extends RuntimeToolState {
       return;
     }
     const next = active.promptQueue[0]!;
-    // A promoted entry is mid-steer and still sitting in the queue so the UI can
-    // show it leaving; starting it here would send the same message twice.
+    // A mid-steer entry is already being delivered.
     if (next.promoting) return;
     this.log.info("prompt-queue", "drain_start", { id: next.id, queued: active.promptQueue.length });
     active.promptDrainInProgress = true;
+    next.sending = true;
+    this.publishPromptQueue(active);
     try {
       if (this.modelTransition) await this.modelTransition;
       if (this.active !== active) return;

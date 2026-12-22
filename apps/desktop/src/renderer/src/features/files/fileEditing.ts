@@ -7,6 +7,27 @@ export interface EditSession {
   baseContent: string;
   baseMtimeMs: number;
   draft: string;
+  saving?: boolean;
+}
+
+/**
+ * A file tab owns an edit while its preview is unmounted. Only the visible
+ * editor subscribes, so typing doesn't re-render the conversation or sidebar.
+ */
+export class FileEditor {
+  private session?: EditSession;
+  private readonly listeners = new Set<() => void>();
+
+  getSession = (): EditSession | undefined => this.session;
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  setSession(session?: EditSession): void {
+    this.session = session;
+    for (const listener of this.listeners) listener();
+  }
 }
 
 export interface EditAvailability {

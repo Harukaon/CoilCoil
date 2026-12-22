@@ -56,13 +56,90 @@ if (patchFile("build/src/tools/tools.js", [
   },
 ])) changedFiles.push("tools/tools.js");
 
-if (patchFile("build/src/ToolHandler.js", [{
-  before: `            const targetPage = page ?? context.getSelectedMcpPage();`,
-  after: `            // COILCOIL: discovery tools must survive a stale selected page.\n            let targetPage = page;\n            if (!targetPage) {\n                try {\n                    targetPage = context.getSelectedMcpPage();\n                }\n                catch {\n                    // response.handle() refreshes the page list and selects a live fallback.\n                }\n            }`,
-  marker: "COILCOIL: discovery tools must survive a stale selected page.",
-}])) changedFiles.push("ToolHandler.js");
+if (patchFile("build/src/ToolHandler.js", [
+  {
+    before: `            const targetPage = page ?? context.getSelectedMcpPage();`,
+    after: `            // COILCOIL: discovery tools must survive a stale selected page.\n            let targetPage = page;\n            if (!targetPage) {\n                try {\n                    targetPage = context.getSelectedMcpPage();\n                }\n                catch {\n                    // response.handle() refreshes the page list and selects a live fallback.\n                }\n            }`,
+    marker: "COILCOIL: discovery tools must survive a stale selected page.",
+  },
+  {
+    before: `            let errorText = err && 'message' in err ? err.message : String(err);\n            if ('cause' in err && err.cause) {\n                errorText += \`\\nCause: \${err.cause.message}\`;\n            }`,
+    after: `            let errorText = err && 'message' in err ? err.message : String(err);\n            if ('cause' in err && err.cause) {\n                errorText += \`\\nCause: \${err.cause.message}\`;\n            }\n            // COILCOIL: protocolTimeout stall hint — ask Agent to close frozen tabs.\n            if (/protocolTimeout/i.test(errorText) && !errorText.includes('CLOSE_FROZEN_TAB')) {\n                errorText += '\\n[CoilCoil:CLOSE_FROZEN_TAB] This tab\\'s main thread appears unresponsive. Close this frozen tab (close / devtools.close_page) before opening a new one so stalled pages do not accumulate in the background.';\n            }`,
+    marker: "COILCOIL: protocolTimeout stall hint",
+  },
+])) changedFiles.push("ToolHandler.js");
+
+// COILCOIL: keep Debugger.enable / Profiler.enable off until console details
+// actually need source-map symbolization. Eagerly starting DevTools Universe
+// attaches DebuggerModel to every tab, which degrades V8 and can trigger
+// debugger-detection loops (100% CPU + protocolTimeout) on some websites.
+if (patchFile("build/src/McpPage.js", [
+  {
+    before: `    #devtoolsUniverse;`,
+    after: `    #devtoolsUniverse;\n    #devtoolsUniverseInit;\n    #disposed = false;`,
+    marker: `#devtoolsUniverseInit;`,
+  },
+  {
+    before: `    async init() {\n        await Promise.allSettled([\n            this.#initDevToolsUniverseNoThrow(),\n            this.#initFocusEmulationNoThrow(),\n        ]);\n    }`,
+    after: `    async init() {\n        // COILCOIL: lazy DevTools universe — keep Debugger.enable off during normal browsing.\n        await Promise.allSettled([\n            this.#initFocusEmulationNoThrow(),\n        ]);\n    }`,
+    marker: "COILCOIL: lazy DevTools universe",
+  },
+  {
+    before: `    async #initDevToolsUniverseNoThrow() {\n        if (this.#devtoolsUniverse) {\n            return undefined;\n        }\n        try {\n            const session = await this.pptrPage.createCDPSession();\n            this.#devtoolsUniverse = await createTargetUniverse(session);\n        }\n        catch (e) {\n            logger?.('Failed to initialize DevTools universe', e);\n        }\n    }\n    get devtoolsUniverse() {\n        return this.#devtoolsUniverse;\n    }`,
+    after: `    async #initDevToolsUniverseNoThrow() {\n        if (this.#devtoolsUniverse || this.#disposed) {\n            return undefined;\n        }\n        let session;\n        try {\n            session = await this.pptrPage.createCDPSession();\n            if (this.#disposed) {\n                void session.detach().catch(() => undefined);\n                return undefined;\n            }\n            const universe = await createTargetUniverse(session);\n            if (this.#disposed) {\n                universe.universe.dispose();\n                void universe.session.detach().catch(() => undefined);\n                return undefined;\n            }\n            if (this.emulationSettings?.cpuThrottlingRate) {\n                await universe.session.send('Emulation.setCPUThrottlingRate', {\n                    rate: this.emulationSettings.cpuThrottlingRate,\n                });\n            }\n            this.#devtoolsUniverse = universe;\n        }\n        catch (e) {\n            if (session) {\n                void session.detach().catch(() => undefined);\n            }\n            logger?.('Failed to initialize DevTools universe', e);\n        }\n    }\n    async ensureDevToolsUniverse() {\n        if (this.#devtoolsUniverse || this.#disposed) {\n            return this.#devtoolsUniverse;\n        }\n        if (!this.#devtoolsUniverseInit) {\n            this.#devtoolsUniverseInit = this.#initDevToolsUniverseNoThrow().finally(() => {\n                this.#devtoolsUniverseInit = undefined;\n            });\n        }\n        await this.#devtoolsUniverseInit;\n        return this.#devtoolsUniverse;\n    }\n    get devtoolsUniverse() {\n        return this.#devtoolsUniverse;\n    }`,
+    marker: `async ensureDevToolsUniverse()`,
+  },
+  {
+    before: `    dispose() {\n        this.pptrPage.off('dialog', this.#dialogHandler);`,
+    after: `    dispose() {\n        this.#disposed = true;\n        this.pptrPage.off('dialog', this.#dialogHandler);`,
+    marker: `this.#disposed = true;`,
+  },
+])) changedFiles.push("McpPage.js");
+
+// Chromium normally quits when its last window closes. CoilCoil owns each
+// offscreen window independently, and can safely go back to zero targets.
+// Ownership comes from the scoped CDP bridge, never from page content or URL.
+if (patchFile("build/src/McpContext.js", [{
+  before: `    async closePage(pageId) {
+        if (this.#mcpPages.size === 1) {
+            throw new Error(CLOSE_PAGE_ERROR);
+        }
+        const page = this.getPageById(pageId);`,
+  after: `    async closePage(pageId, agentOnly = false) {
+        const page = this.getPageById(pageId);
+        const agentPage = page.pptrPage.target()._getTargetInfo?.()?.coilcoilOwner === 'agent';
+        if (agentOnly && !agentPage) {
+            throw new Error('Only an Agent-created tab can be closed with this action.');
+        }
+        if (this.#mcpPages.size === 1 && !agentPage) {
+            throw new Error(CLOSE_PAGE_ERROR);
+        }`,
+}])) changedFiles.push("McpContext.js");
 
 if (patchFile("build/src/tools/pages.js", [
+  {
+    before: "Closes the page by its index. The last open page cannot be closed.",
+    after: "Close a page by its ID. Only an Agent-created page can be closed as the last page.",
+  },
+  {
+    before: "            .describe('The ID of the page to close. Call list_pages to list pages.'),",
+    after: "            .describe('The ID of the page to close. Call list_pages to list pages.'),\n        agentOnly: zod.boolean().optional().describe('Require an Agent-created page.'),",
+    marker: "agentOnly: zod.boolean()",
+  },
+  {
+    before: `        try {
+            await context.closePage(request.params.pageId);
+        }
+        catch (err) {
+            if (err.message === CLOSE_PAGE_ERROR) {
+                response.appendResponseLine(err.message);
+            }
+            else {
+                throw err;
+            }
+        }`,
+    after: `        await context.closePage(request.params.pageId, request.params.agentOnly);`,
+  },
   {
     before: `                            catch (error) {\n                                response.appendResponseLine(\`Unable to navigate in the selected page: \${error.message}.\`);\n                            }`,
     after: `                            catch (error) {\n                                throw new Error(\`NAVIGATION_FAILED: Unable to navigate in the selected page: \${error.message}.\`, { cause: error });\n                            }`,
@@ -124,10 +201,22 @@ if (patchFile("build/src/tools/performance.js", [
   },
 ])) changedFiles.push("tools/performance.js");
 
-if (patchFile("build/src/McpResponse.js", [{
-  before: `            for (const insightSet of data.traceSummary.insights?.values() ?? []) {\n                for (const [insightName, model] of Object.entries(insightSet.model)) {\n                    structuredContent.traceInsights.push({\n                        insightName,`,
-  after: `            for (const [insightSetId, insightSet] of data.traceSummary.insights?.entries() ?? []) {\n                for (const [insightName, model] of Object.entries(insightSet.model)) {\n                    structuredContent.traceInsights.push({\n                        insightSetId,\n                        insightName,`,
-}])) changedFiles.push("McpResponse.js");
+if (patchFile("build/src/McpResponse.js", [
+  {
+    before: `            for (const insightSet of data.traceSummary.insights?.values() ?? []) {\n                for (const [insightName, model] of Object.entries(insightSet.model)) {\n                    structuredContent.traceInsights.push({\n                        insightName,`,
+    after: `            for (const [insightSetId, insightSet] of data.traceSummary.insights?.entries() ?? []) {\n                for (const [insightName, model] of Object.entries(insightSet.model)) {\n                    structuredContent.traceInsights.push({\n                        insightSetId,\n                        insightName,`,
+  },
+  {
+    before: `            const consoleMessage = message;\n            return await ConsoleFormatter.from(consoleMessage, {\n                id: consoleMessageStableId,\n                fetchDetailedData: true,\n                devTools: this.#page.devtoolsUniverse,\n            });`,
+    after: `            const consoleMessage = message;\n            // COILCOIL: lazily initialize DevTools universe only when inspecting detailed console messages.\n            const devTools = await this.#page.ensureDevToolsUniverse();\n            return await ConsoleFormatter.from(consoleMessage, {\n                id: consoleMessageStableId,\n                fetchDetailedData: true,\n                devTools,\n            });`,
+    marker: "COILCOIL: lazily initialize DevTools universe",
+  },
+  {
+    before: `            errorMessage: this.#error?.message,`,
+    after: `            // COILCOIL: protocolTimeout stall hint — ask Agent to close frozen tabs.\n            errorMessage: this.#error?.message && /protocolTimeout/i.test(this.#error.message) && !this.#error.message.includes('CLOSE_FROZEN_TAB')\n                ? \`\${this.#error.message}\\n[CoilCoil:CLOSE_FROZEN_TAB] This tab's main thread appears unresponsive. Close this frozen tab (close / devtools.close_page) before opening a new one so stalled pages do not accumulate in the background.\`\n                : this.#error?.message,`,
+    marker: "COILCOIL: protocolTimeout stall hint",
+  },
+])) changedFiles.push("McpResponse.js");
 
 /**
  * `pageId` is a choice, not a toll gate.

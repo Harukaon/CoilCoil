@@ -17,6 +17,10 @@ import {
   join,
 } from "node:path";
 import { RuntimeResourcesController } from "./runtime-resources.js";
+import type { EventBus } from "@earendil-works/pi-coding-agent";
+import {
+  SUBAGENT_VISIBILITY_REQUEST, subagentSettingsChanged, type SubagentVisibilityRequest,
+} from "@coilcoil/workflow/extensions/subagents/configuration.js";
 import {
   LEGACY_SINGLE_MODEL_PROFILES,
   cleanSubagentModels,
@@ -32,6 +36,20 @@ import { isRecord } from "./runtime-utils.js";
  * profiles the settings page shows.
  */
 export abstract class RuntimeSubagents extends RuntimeResourcesController {
+  protected installSubagentVisibility(eventBus: EventBus): void {
+    eventBus.on(SUBAGENT_VISIBILITY_REQUEST, (value) => {
+      if (!isRecord(value)) return;
+      const request = value as SubagentVisibilityRequest;
+      try {
+        const disabled = this.disabledProviderIds();
+        const restricted = this.restrictedCatalogs();
+        request.visible = (provider, id) => !disabled.has(provider) && (restricted.get(provider)?.has(id) ?? true);
+      } catch {
+        request.error = "无法读取服务商配置。";
+      }
+    });
+  }
+
   private subagentSettingsPath(): string {
     return join(this.agentDir, "subagent-settings.json");
   }
@@ -77,7 +95,9 @@ export abstract class RuntimeSubagents extends RuntimeResourcesController {
 
   /** Create a profile, or change one the user wrote; returns the list as it now is. */
   async saveSubagentProfile(input: SaveSubagentProfileInput, cwd?: string): Promise<SubagentProfilesSnapshot> {
-    return saveProfileToDisk(this.subagentProfileLocation(cwd), input);
+    const result = await saveProfileToDisk(this.subagentProfileLocation(cwd), input);
+    subagentSettingsChanged.publish({ agentDir: this.agentDir, cwd: input.scope === "project" ? cwd : undefined });
+    return result;
   }
 
   async deleteSubagentProfile(name: string, scope: SubagentProfileScope, cwd?: string): Promise<SubagentProfilesSnapshot> {
@@ -86,6 +106,8 @@ export abstract class RuntimeSubagents extends RuntimeResourcesController {
     // would be picked up again by whatever is later created under the same name.
     if (!snapshot.profiles.some((profile) => profile.name === name)) {
       await this.saveSubagentConfiguration({ models: { [name]: "" } });
+    } else {
+      subagentSettingsChanged.publish({ agentDir: this.agentDir, cwd: scope === "project" ? cwd : undefined });
     }
     return snapshot;
   }
@@ -110,6 +132,7 @@ export abstract class RuntimeSubagents extends RuntimeResourcesController {
     const temporaryPath = `${path}.${process.pid}.tmp`;
     writeFileSync(temporaryPath, `${JSON.stringify(configuration, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     renameSync(temporaryPath, path);
+    subagentSettingsChanged.publish({ agentDir: this.agentDir });
     return configuration;
   }
 }

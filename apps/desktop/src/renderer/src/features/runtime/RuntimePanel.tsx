@@ -11,15 +11,17 @@ import type {
   TokenUsage,
 } from "@coilcoil/runtime-protocol";
 import { summarizeCacheUsage } from "@coilcoil/runtime-protocol";
+import { CLEANUP_LIMITS, DEFAULT_MAX_CONSECUTIVE_CLEANUPS } from "@coilcoil/workflow/extensions/compaction/policy.ts";
 import { diagnostics } from "../../diagnostics";
 import { Modal } from "../../ui/dialog";
 import { Select, type SelectOption } from "../../ui/Select";
 import { toastError, toastSuccess } from "../../ui/toast";
 import { Tooltip } from "../../ui/tooltip";
+import { cleanupCountLabel, isToolCleanup } from "../conversation/compactionMarks";
 import { tokenNumber, toolDisplayName } from "./runtimePresentation";
 import { RuntimeSection } from "./RuntimeSection";
-import { SubagentSection } from "./SubagentSection";
 import { CacheSection } from "./CacheSection";
+import type { DraftRuntime } from "./useDraftRuntime";
 import {
   mcpSectionBadge,
   mcpTogglePlan,
@@ -53,13 +55,16 @@ function SummaryStatus({ event }: { event: RuntimeSummaryEvent }): React.JSX.Ele
 }
 
 function SummaryCard({ event }: { event: RuntimeSummaryEvent }): React.JSX.Element {
+  const cleanup = isToolCleanup(event);
+  const count = cleanup ? cleanupCountLabel(event) : "";
+  const title = cleanup ? "已清理工具输出" : event.kind === "compaction" && event.layer === 2 ? "模型摘要" : kindLabel[event.kind];
   const released = event.tokensBefore !== undefined && event.estimatedTokensAfter !== undefined
     ? Math.max(0, event.tokensBefore - event.estimatedTokensAfter)
     : undefined;
   return (
     <details className={`runtime-summary-card ${event.active ? "active" : "historical"}`} open={event.status === "running"}>
       <summary>
-        <span className="runtime-summary-kind">{event.kind === "branch_summary" ? <GitBranch size={13} /> : <History size={13} />}{kindLabel[event.kind]}</span>
+        <span className="runtime-summary-kind">{event.kind === "branch_summary" ? <GitBranch size={13} /> : <History size={13} />}{title}</span>
         <span className={`runtime-summary-status ${event.status}`}><SummaryStatus event={event} /></span>
         <small>{event.active ? "当前上下文" : "历史分支"}</small>
       </summary>
@@ -67,6 +72,7 @@ function SummaryCard({ event }: { event: RuntimeSummaryEvent }): React.JSX.Eleme
         <div className="runtime-summary-meta">
           <span>{new Date(event.timestamp).toLocaleString("zh-CN", { hour12: false })}</span>
           {event.reason ? <span>{reasonLabel[event.reason]}</span> : null}
+          {count ? <span>{count}</span> : null}
           {event.retryAttempt ? <span>重试 {event.retryAttempt}/{event.retryMaxAttempts ?? "?"}</span> : null}
         </div>
         {event.tokensBefore !== undefined || event.estimatedTokensAfter !== undefined ? (
@@ -76,7 +82,7 @@ function SummaryCard({ event }: { event: RuntimeSummaryEvent }): React.JSX.Eleme
             {released !== undefined ? <div><dt>释放</dt><dd>{tokenNumber(released)}</dd></div> : null}
           </dl>
         ) : null}
-        {event.summary ? <pre className="runtime-summary-text">{event.summary}</pre> : null}
+        {event.summary && !cleanup ? <pre className="runtime-summary-text">{event.summary}</pre> : null}
         {event.usage ? <p className="runtime-summary-usage">总结请求：输入 {tokenNumber(event.usage.input)} · 输出 {tokenNumber(event.usage.output)}{event.usage.cacheRead ? ` · 缓存 ${tokenNumber(event.usage.cacheRead)}` : ""}</p> : null}
         {event.readFiles?.length ? <div className="runtime-summary-files"><strong>读取文件</strong>{event.readFiles.map((path) => <code key={`read-${path}`}>{path}</code>)}</div> : null}
         {event.modifiedFiles?.length ? <div className="runtime-summary-files"><strong>修改文件</strong>{event.modifiedFiles.map((path) => <code key={`modified-${path}`}>{path}</code>)}</div> : null}
@@ -87,19 +93,23 @@ function SummaryCard({ event }: { event: RuntimeSummaryEvent }): React.JSX.Eleme
 }
 
 export function RuntimePanel({
+  draftRuntime,
   inspection,
   contextUsage,
   tokenUsage,
   runtimeId,
   cwd,
   configuration,
+  active = true,
 }: {
+  draftRuntime?: DraftRuntime;
   inspection?: RuntimeInspectionSnapshot;
   contextUsage?: ContextUsage;
   tokenUsage?: TokenUsage;
   runtimeId?: string;
   cwd?: string;
   configuration?: RuntimeConfiguration;
+  active?: boolean;
 }): React.JSX.Element {
   const [promptOpen, setPromptOpen] = useState(false);
   const [editingPrompt, setEditingPrompt] = useState(false);
@@ -109,6 +119,8 @@ export function RuntimePanel({
   const [namingModel, setNamingModel] = useState(inspection?.sessionNaming?.model ?? "");
   const [namingSaving, setNamingSaving] = useState(false);
   const [summaryModel, setSummaryModel] = useState(inspection?.summarizationModel?.model ?? "");
+  const cleanupLimit = inspection?.summarizationModel?.maxConsecutiveCleanups ?? DEFAULT_MAX_CONSECUTIVE_CLEANUPS;
+  const [maxConsecutiveCleanups, setMaxConsecutiveCleanups] = useState(cleanupLimit);
   const [summarySaving, setSummarySaving] = useState(false);
   const summaryModelUnavailable = inspection?.summarizationModel?.unavailable === true;
   const canEditSystemPrompt = inspection?.capabilities.editSystemPrompt !== false;
@@ -139,6 +151,10 @@ export function RuntimePanel({
   useEffect(() => {
     setSummaryModel(inspection?.summarizationModel?.model ?? "");
   }, [inspection?.summarizationModel?.model]);
+  useEffect(() => { setMaxConsecutiveCleanups(cleanupLimit); }, [cleanupLimit]);
+  useEffect(() => {
+    setNamingModel(inspection?.sessionNaming?.model ?? "");
+  }, [inspection?.sessionNaming?.model]);
 
   // Once the runtime reports a server in the state we optimistically rendered,
   // drop the override so the panel follows the runtime again.
@@ -202,15 +218,13 @@ export function RuntimePanel({
     try {
       const result = await request<SummarizationModelConfiguration>("summarization-model", {
         type: "save_summarization_model_configuration",
-        input: { model: summaryModel.trim() },
+        input: { model: summaryModel.trim(), maxConsecutiveCleanups },
       });
       if (!result) return;
       setSummaryModel(result.model);
-      toastSuccess(result.model
-        ? (result.unavailable
-          ? `已保存 ${result.model}，但它当前不可用，总结暂时还用会话模型`
-          : `上下文总结将使用 ${result.model}`)
-        : "上下文总结已改回跟随会话当前模型");
+      toastSuccess(result.unavailable
+        ? `设置已保存。${result.model} 当前不可用，暂时使用会话模型总结。`
+        : "已保存上下文总结设置");
     } finally {
       setSummarySaving(false);
     }
@@ -276,12 +290,23 @@ export function RuntimePanel({
     }
   };
 
+  if (draftRuntime && (!runtimeId || draftRuntime.error)) {
+    return <div className="runtime-panel">
+      <section className="runtime-overview">
+        <header><strong>新对话设置</strong></header>
+        {draftRuntime.error ? <>
+          <p className="runtime-summary-error" role="alert">{draftRuntime.error}</p>
+          <div className="runtime-actions"><button type="button" onClick={draftRuntime.retry}>重新加载</button></div>
+        </> : <p className="runtime-muted" role="status">正在加载运行时配置…</p>}
+      </section>
+    </div>;
+  }
   return (
     <div className="runtime-panel">
       <section className="runtime-overview">
         <header>
-          <strong>当前运行时</strong>
-          <small>会话版本 {inspection?.sessionRevision ?? 0}</small>
+          <strong>{draftRuntime ? "新对话设置" : "当前运行时"}</strong>
+          <small>{draftRuntime ? draftRuntime.busy ? "正在更新…" : "尚未发送" : `会话版本 ${inspection?.sessionRevision ?? 0}`}</small>
           {/* 遇到说不清的问题时，这里是唯一能把现场交出去的入口。 */}
           <button
             className="runtime-log-button"
@@ -297,7 +322,9 @@ export function RuntimePanel({
             打开日志
           </button>
         </header>
-        <div className="runtime-context-card">
+        {draftRuntime ? <p className="runtime-section-footnote">
+          系统提示词和 Skills 仅对本次对话生效，发送后锁定。命名、总结和工具调用目的为全局设置。
+        </p> : <div className="runtime-context-card">
           {contextUsage ? <span className="runtime-progress"><i style={{ width: `${Math.max(0, Math.min(100, contextUsage.percent ?? 0))}%` }} /></span> : null}
           <div className="runtime-context-total">
             <strong>{contextUsage?.tokens === null ? "正在计算" : tokenNumber(contextUsage?.tokens ?? inspection?.estimates.total ?? 0)}</strong>
@@ -312,7 +339,7 @@ export function RuntimePanel({
                 <div><dt>MCP 定义注入</dt><dd>{tokenNumber(inspection.tokenBreakdown.mcpDefinitions)}</dd></div>
                 <div><dt>模型输出（累计）</dt><dd>{tokenNumber(tokenUsage?.output ?? 0)}</dd></div>
               </dl>
-              <p className="runtime-estimate-note">定义注入按当前启用的 Context.tools 统计；工具结果另计入当前上下文。模型输出来自实际 usage。</p>
+              <p className="runtime-estimate-note">工具定义按当前启用的工具估算。工具结果另计入上下文，模型输出来自实际用量。</p>
             </>
           ) : null}
           {inspection?.estimates.systemPrompt || inspection?.estimates.toolDefinitions || inspection?.estimates.messages ? (
@@ -322,22 +349,15 @@ export function RuntimePanel({
               inspection.estimates.messages ? `消息 ${tokenNumber(inspection.estimates.messages)}` : undefined,
             ].filter(Boolean).join(" · ")} Token</p>
           ) : null}
-        </div>
+        </div>}
       </section>
 
-      <CacheSection value={inspection?.cacheDiagnostics} />
+      <CacheSection value={inspection?.cacheDiagnostics} settings={inspection?.cacheSettings} notices={inspection?.cacheNotices} runtimeId={runtimeId} active={active && !draftRuntime} />
 
       <button className="runtime-entry-card" type="button" onClick={() => setPromptOpen(true)}>
         <span><BrainCircuit size={14} /><strong>系统提示词</strong></span>
         <small>{inspection?.systemPromptOverride ? "当前会话已修改" : inspection?.estimates.systemPrompt ? `${tokenNumber(inspection.estimates.systemPrompt)} Token` : "等待捕获"}</small>
       </button>
-
-      <SubagentSection
-        runtimeId={runtimeId}
-        cwd={cwd}
-        availableModels={availableModels}
-        inspectionModels={inspection?.subagent?.models}
-      />
 
       <RuntimeSection
         title="会话命名"
@@ -345,11 +365,9 @@ export function RuntimePanel({
         badge={namingModel ? namingModel : "跟随会话模型"}
       >
         <p className="runtime-section-footnote">
-          第一轮结束后单独问一次模型，给这段对话起个标题。以前标题就是第一句话截断，
-          侧栏里一排「继续」「帮我看一下」，根本找不到人。不配置就用会话当前的模型；
-          想让它跑在便宜模型上就在这里指定。
+          第一轮结束后，使用所选模型为对话生成标题。默认跟随会话模型，适用于所有新对话。
         </p>
-        <label className="runtime-subagent-model-row">
+        <label className="runtime-model-row">
           <span><strong>命名用的模型</strong><small>只发一次很小的请求</small></span>
           <Select
             value={namingModel}
@@ -367,7 +385,7 @@ export function RuntimePanel({
             ]}
             onChange={setNamingModel}
             ariaLabel="会话命名使用的模型"
-            className="runtime-subagent-select"
+            className="runtime-model-select"
             searchable
           />
         </label>
@@ -388,18 +406,29 @@ export function RuntimePanel({
         icon={<History size={14} />}
         badge={summaryModel ? (summaryModelUnavailable ? `${summaryModel}（不可用）` : summaryModel) : "跟随会话模型"}
       >
+        <label className="runtime-model-row">
+          <span><strong>连续清理上限</strong><small>达到上限后，下次压缩生成摘要</small></span>
+          <Select
+            value={String(maxConsecutiveCleanups)}
+            options={CLEANUP_LIMITS.map((count) => ({
+              value: String(count),
+              label: count === 0 ? "每次都总结" : `${count} 次${count === DEFAULT_MAX_CONSECUTIVE_CLEANUPS ? "（默认）" : ""}`,
+            }))}
+            onChange={(value) => setMaxConsecutiveCleanups(Number(value))}
+            ariaLabel="连续清理上限"
+            className="runtime-model-select"
+          />
+        </label>
+        <p className="runtime-section-footnote">轻量清理保留对话原文，省去摘要请求，但会重建历史缓存。调低上限可以减少反复写入，也会更频繁地调用总结模型。摘要成功后重新计数。</p>
         <p className="runtime-section-footnote">
-          上下文压缩和回溯时的分支总结，都是单独的一发请求，而且把大半个会话都发了出去。
-          不配就跟会话当前的模型，主对话跑在贵模型上时，这几发也一样贵；指定一个便宜模型只换总结，
-          不影响对话本身。模型窗口太小的话这一发可能发不出去，选的时候留意。
+          上下文压缩和分支总结会单独请求模型。可为所有对话指定更便宜的总结模型，需确保其上下文窗口足够大。
         </p>
         {summaryModelUnavailable ? (
           <p className="runtime-section-footnote">
-            配的 <strong>{summaryModel}</strong> 现在找不到（模型被删、或者凭证没了），总结已经回退到会话模型在跑。
-            回退而不是报错，是因为压缩一旦停下来，上下文就会一路涨到溢出。
+            <strong>{summaryModel}</strong> 当前不可用，暂时使用会话模型总结。
           </p>
         ) : null}
-        <label className="runtime-subagent-model-row">
+        <label className="runtime-model-row">
           <span><strong>总结用的模型</strong><small>压缩与分支总结共用</small></span>
           <Select
             value={summaryModel}
@@ -420,7 +449,7 @@ export function RuntimePanel({
             ]}
             onChange={setSummaryModel}
             ariaLabel="上下文总结使用的模型"
-            className="runtime-subagent-select"
+            className="runtime-model-select"
             searchable
           />
         </label>
@@ -476,7 +505,7 @@ export function RuntimePanel({
             </button>
           </Tooltip>
         ))}</div> : <p className="runtime-muted">当前工作区没有发现可用 Skill。</p>}
-        <p className="runtime-section-footnote">会话开始后 Skill 配置固定；设置页的修改将在新对话生效。</p>
+        <p className="runtime-section-footnote">{draftRuntime ? "点击技能可切换本次对话的启用状态。" : "会话开始后 Skill 配置固定。设置页的修改将在新对话生效。"}</p>
       </RuntimeSection>
 
       <RuntimeSection title="MCP" icon={<PlugZap size={14} />} badge={mcpSectionBadge(inspection?.mcp?.servers, mcpOverrides)}>
@@ -499,7 +528,7 @@ export function RuntimePanel({
         <p className="runtime-section-footnote">只有「展示给 Agent」的 MCP，其工具才会出现在 Agent 面前；停用即永不展示。</p>
       </RuntimeSection>
 
-      <RuntimeSection title="Workspace 记忆与做梦 Agent" icon={<Sparkles size={14} />} badge={inspection?.memory ? ({ idle: "就绪", running: "整理中", busy: "正忙", succeeded: "已完成", failed: "失败", disabled: "已停用" }[inspection.memory.state]) : undefined} open={inspection?.memory?.state === "running" || inspection?.memory?.state === "failed"}>
+      {!draftRuntime ? <><RuntimeSection title="Workspace 记忆与做梦 Agent" icon={<Sparkles size={14} />} badge={inspection?.memory ? ({ idle: "就绪", running: "整理中", busy: "正忙", succeeded: "已完成", failed: "失败", disabled: "已停用" }[inspection.memory.state]) : undefined} open={inspection?.memory?.state === "running" || inspection?.memory?.state === "failed"}>
         {inspection?.memory ? <div className="runtime-memory-card">
           <p className="runtime-section-footnote">Agent 先写随手记，后台做梦 Agent 筛选后维护长期索引和文档。更新在新对话生效。</p>
           {inspection.memory.message ? <p>{inspection.memory.message}</p> : null}
@@ -526,7 +555,7 @@ export function RuntimePanel({
         {summaries.length ? summaries.slice().reverse().map((event) => <SummaryCard key={event.id} event={event} />) : (
           <div className="runtime-summary-empty"><History size={18} /><p>当前会话尚未发生上下文压缩或分支总结。</p></div>
         )}
-      </section>
+      </section></> : null}
 
       <Modal
         open={promptOpen}

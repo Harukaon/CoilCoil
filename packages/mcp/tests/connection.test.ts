@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { McpServerConfiguration } from "@coilcoil/runtime-protocol";
+import { MCP_STATELESS_PROTOCOL, type McpServerConfiguration } from "@coilcoil/runtime-protocol";
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { McpCredentialStore, defaultCredentialFile } from "../src/credential-store.ts";
-import { McpConnection } from "../src/connection.ts";
+import { McpConnection, type McpConnectionOptions } from "../src/connection.ts";
+import { ToolCatalogClient } from "../src/tool-catalog-client.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SMOKE_SERVER = resolve(here, "../../../scripts/fixtures/mcp-smoke-server.mjs");
 const SLOW_SERVER = resolve(here, "../../../scripts/fixtures/mcp-slow-server.mjs");
 const LIFECYCLE_SERVER = resolve(here, "../../../scripts/fixtures/mcp-lifecycle-server.mjs");
+const CHANGING_TOOLS_SERVER = resolve(here, "../../../scripts/fixtures/mcp-changing-tools-server.mjs");
 
 function server(overrides: Partial<McpServerConfiguration> = {}): McpServerConfiguration {
   return {
@@ -33,13 +37,197 @@ function server(overrides: Partial<McpServerConfiguration> = {}): McpServerConfi
   } as McpServerConfiguration;
 }
 
-function connection(definition: McpServerConfiguration): McpConnection {
+function connection(definition: McpServerConfiguration, diagnostic?: McpConnectionOptions["diagnostic"]): McpConnection {
   const directory = mkdtempSync(join(tmpdir(), "coilcoil-mcp-conn-"));
   return new McpConnection({
     definition,
+    diagnostic,
     store: new McpCredentialStore(defaultCredentialFile(join(directory, "agent"))),
     redirectUrl: "http://127.0.0.1:7891/callback",
     openAuthorization: () => undefined,
+  });
+}
+
+function httpFixture(t: TestContext, options: {
+  resources?: boolean;
+  session?: boolean;
+  protocol?: typeof MCP_STATELESS_PROTOCOL;
+  timeout?: number;
+  diagnostic?: McpConnectionOptions["diagnostic"];
+  respond?: (method: string, id: number) => Response | undefined | Promise<Response | undefined>;
+} = {}) {
+  const requests: string[] = [];
+  let initializations = 0;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    if (!init.body) return new Response(null, { status: 405 });
+    const { id, method, params } = JSON.parse(String(init.body));
+    requests.push(method);
+    if (method.startsWith("notifications/")) return new Response(null, { status: 202 });
+    const custom = await options.respond?.(method, id);
+    if (custom) return custom;
+    const capabilities = options.resources ? { tools: {}, resources: {} } : { tools: {} };
+    const serverInfo = { name: "fixture", version: "1.0" };
+    const reply = (result: object, headers?: HeadersInit) => Response.json({ jsonrpc: "2.0", id, result }, { headers });
+    switch (method) {
+      case "initialize":
+        initializations++;
+        return reply({ protocolVersion: params.protocolVersion, capabilities, serverInfo },
+          options.session ? { "mcp-session-id": String(initializations) } : undefined);
+      case "server/discover":
+        return reply({ supportedVersions: [MCP_STATELESS_PROTOCOL], capabilities,
+          _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } });
+      case "tools/list":
+        return reply({ tools: [{ name: "echo", inputSchema: { type: "object" } }] });
+      case "resources/list":
+        return reply({ resources: [{ uri: "file:///demo", name: "demo" }] });
+      case "ping":
+        return reply({});
+      default:
+        throw new Error("Unexpected method " + method);
+    }
+  });
+  const link = connection(server({
+    transport: "http", url: "http://example.invalid/mcp", auth: false, exposeResources: true,
+    protocol: options.protocol, requestTimeoutMs: options.timeout ?? 2_000,
+  }), options.diagnostic);
+  t.after(() => link.close());
+  return { requests, link };
+}
+
+test("cold checks share discovery, warm checks share one ping and ordinary connects reuse the connection", async (t) => {
+  let timing: Record<string, unknown> | undefined;
+  const { requests, link } = httpFixture(t, {
+    diagnostic: (_level, event, data) => { if (event === "mcp_connected") timing = data; },
+  });
+  assert.deepEqual(await Promise.all([link.check(), link.connect(), link.check()]), ["connected", "connected", "connected"]);
+  assert.deepEqual(requests, ["initialize", "notifications/initialized", "tools/list"]);
+  assert.ok(timing && typeof timing.handshakeMs === "number" && typeof timing.discoveryMs === "number");
+  assert.equal(timing.elapsedMs, timing.handshakeMs + timing.discoveryMs);
+  requests.length = 0;
+  assert.deepEqual(await Promise.all([link.check(), link.check()]), ["connected", "connected"]);
+  assert.equal(await link.connect(), "connected");
+  assert.deepEqual(requests, ["ping"]);
+});
+
+test("a server without ping can answer a single read-only tools page without changing the active catalog", async (t) => {
+  let status = 200;
+  const { requests, link } = httpFixture(t, {
+    respond: (method, id) => method === "ping"
+      ? Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }, { status }) : undefined,
+  });
+  assert.equal(await link.connect(), "connected");
+  const catalog = link.tools;
+  for (status of [200, 400, 405, 501]) {
+    requests.length = 0;
+    assert.equal(await link.check(), "connected", link.failure);
+    assert.deepEqual(requests, ["ping", "tools/list"]);
+    assert.equal(link.tools, catalog);
+  }
+});
+
+test("advertised tool and resource catalogs start independently", async (t) => {
+  const gate = Promise.withResolvers<void>();
+  const { requests, link } = httpFixture(t, {
+    resources: true,
+    respond: async (method) => {
+      if (method === "tools/list") await gate.promise;
+      return undefined;
+    },
+  });
+  const connected = link.connect();
+  await setImmediate();
+  gate.resolve();
+  assert.deepEqual(requests.slice(-2).sort(), ["resources/list", "tools/list"]);
+  assert.equal(await connected, "connected");
+  assert.equal(link.resources[0]?.name, "demo");
+  assert.equal(link.tools[0]?.name, "echo");
+});
+
+test("an expired HTTP session is replaced by one handshake with fresh discovery", async (t) => {
+  const { requests, link } = httpFixture(t, {
+    session: true,
+    respond: (method) => method === "ping" ? new Response("expired", { status: 404 }) : undefined,
+  });
+  assert.equal(await link.connect(), "connected");
+  requests.length = 0;
+  assert.deepEqual(await Promise.all([link.check(), link.check()]), ["connected", "connected"]);
+  assert.deepEqual(requests, ["ping", "initialize", "notifications/initialized", "tools/list"]);
+  assert.equal(link.failureHttpStatus, undefined);
+});
+
+test("failed manual checks preserve running tool requests until the last one returns", async (t) => {
+  const { link } = httpFixture(t, {
+    respond: (method) => method === "ping" ? new Response("offline", { status: 503 }) : undefined,
+  });
+  assert.equal(await link.connect(), "connected");
+  const gate = Promise.withResolvers<void>();
+  const invoke = t.mock.method(ToolCatalogClient.prototype, "invokeTool", async () => {
+    await gate.promise;
+    return { content: [] };
+  });
+  const close = t.mock.method(ToolCatalogClient.prototype, "close");
+  const calls = [link.callTool("echo", {}), link.callTool("echo", {})];
+  assert.equal(await link.check(), "failed");
+  assert.equal(link.failureHttpStatus, 503);
+  assert.deepEqual(link.tools, []);
+  assert.equal(await link.connect(), "failed");
+  assert.equal(close.mock.callCount(), 0);
+  gate.resolve();
+  assert.deepEqual(await Promise.all(calls), [{ content: [] }, { content: [] }]);
+  assert.equal(invoke.mock.callCount(), 2);
+  assert.equal(close.mock.callCount(), 1);
+  assert.equal(await link.check(), "connected");
+});
+
+test("a late check cannot invalidate a replacement connection", async (t) => {
+  const { link } = httpFixture(t);
+  assert.equal(await link.connect(), "connected");
+  const gate = Promise.withResolvers<void>();
+  t.mock.method(ToolCatalogClient.prototype, "checkHealth", () => gate.promise);
+  const pending = link.check();
+  await link.close();
+  assert.equal(await link.connect(), "connected");
+  gate.reject(new Error("late failure"));
+  await pending;
+  assert.equal(link.status, "connected");
+  assert.equal(link.failure, undefined);
+  assert.equal(link.tools.length, 1);
+});
+
+test("an OAuth challenge during a check leaves the connection ready for authorization", async (t) => {
+  const { link } = httpFixture(t);
+  assert.equal(await link.connect(), "connected");
+  t.mock.method(ToolCatalogClient.prototype, "checkHealth", async () => { throw new UnauthorizedError(); });
+  assert.equal(await link.check(), "needs-auth");
+  assert.equal(link.failure, undefined);
+});
+
+for (const protocol of [undefined, MCP_STATELESS_PROTOCOL]) {
+  const method = protocol ? "server/discover" : "ping";
+  test(method + " checks report HTTP errors and respect requestTimeoutMs", async (t) => {
+    let failure: "deny" | "timeout" | undefined;
+    const { requests, link } = httpFixture(t, {
+      protocol, timeout: 100,
+      respond: async (name) => {
+        if (name !== method) return;
+        if (failure === "deny") return new Response("denied", { status: 403 });
+        if (failure === "timeout") await new Promise(() => {});
+      },
+    });
+    assert.equal(await link.connect(), "connected", link.failure);
+    requests.length = 0;
+    assert.equal(await link.check(), "connected");
+    assert.deepEqual(requests, [method]);
+    failure = "deny";
+    assert.equal(await link.check(), "failed");
+    assert.equal(link.failureHttpStatus, 403, link.failure);
+    assert.deepEqual(link.tools, []);
+    failure = undefined;
+    assert.equal(await link.connect(), "connected");
+    failure = "timeout";
+    assert.equal(await link.check(), "failed");
+    assert.match(link.failure ?? "", /timed out|超时/i);
+    assert.equal(link.failureHttpStatus, undefined);
   });
 }
 
@@ -60,6 +248,61 @@ test("排除掉的工具不出现在清单里", async (t) => {
   t.after(() => link.close());
   assert.equal(await link.connect(), "connected");
   assert.deepEqual(link.tools, []);
+});
+
+test("repeated catalog poll failures back off to ten minutes and a successful poll restores the normal interval", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const link = connection(server({ args: [CHANGING_TOOLS_SERVER, "--silent"] }));
+  t.after(() => link.close());
+  assert.equal(await link.connect(), "connected");
+  const original = link.tools;
+  let failing = true;
+  const poll = t.mock.method(ToolCatalogClient.prototype, "readToolCatalog", async () => {
+    if (failing) throw new Error("offline");
+    return original;
+  });
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+  for (const minutes of [1, 1, 2, 4, 8, 10, 10]) {
+    const before = poll.mock.callCount();
+    await tick(minutes * 60_000 - 1);
+    assert.equal(poll.mock.callCount(), before);
+    await tick(1);
+    assert.equal(poll.mock.callCount(), before + 1);
+    assert.equal(link.tools, original);
+  }
+  failing = false;
+  await tick(10 * 60_000);
+  assert.equal(poll.mock.callCount(), 8);
+  await tick(60_000);
+  assert.equal(poll.mock.callCount(), 9, "even an unchanged catalog resets the delay");
+});
+
+test("tool calls and notifications still work during fallback poll backoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const link = connection(server({ args: [CHANGING_TOOLS_SERVER] }));
+  t.after(() => link.close());
+  assert.equal(await link.connect(), "connected");
+  let failing = true;
+  const poll = t.mock.method(ToolCatalogClient.prototype, "readToolCatalog", async () => {
+    if (failing) throw new Error("offline");
+    return [{ name: "new", inputSchema: { type: "object" } }];
+  });
+  const fallback = async () => {
+    t.mock.timers.tick(5 * 60_000);
+    await setImmediate();
+  };
+  await fallback();
+  await fallback();
+  assert.equal(poll.mock.callCount(), 2);
+  failing = false;
+  await link.callTool("advance", {}); // The fixture sends list_changed before replying.
+  assert.equal(poll.mock.callCount(), 3);
+  assert.deepEqual(link.tools.map(({ name }) => name), ["new"]);
+  await fallback();
+  assert.equal(poll.mock.callCount(), 4, "successful push refresh restores five-minute fallback polls");
 });
 
 test("只有开了资源开关才去问资源", async (t) => {

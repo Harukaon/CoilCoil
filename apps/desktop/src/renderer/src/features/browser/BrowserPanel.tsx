@@ -7,10 +7,8 @@ import { visibleBrowserTabs } from "../inspector/inspectorTabs";
 import { toastError } from "../../ui/toast";
 import { BrowserDataMenu } from "./BrowserDataMenu";
 import { LivePageSurface } from "./LivePageSurface";
+import { watchBrowserViewport, watchRemoteFrames } from "./browserPanelVisibility";
 import { TextField } from "../../ui/form";
-
-/** Fast enough to follow the agent clicking through a page, cheap enough to stream. */
-const REMOTE_FRAME_INTERVAL_MS = 1_200;
 
 /**
  * 内置浏览器的页面区：地址栏 + 网页。
@@ -41,12 +39,10 @@ export function BrowserPanel({ active, scopeId, state, onState, onElementPicked 
     return tabs.find((tab) => tab.id === state.activeTabId) ?? tabs[0];
   }, [state]);
 
-  const scopeRef = useRef(scopeId);
-  scopeRef.current = scopeId;
-
   useEffect(() => setAddress(activeTab?.url === "about:blank" ? "" : activeTab?.url ?? ""), [activeTab?.id, activeTab?.url]);
 
   const activeTabId = activeTab?.id;
+  const showingPage = active && Boolean(activeTabId);
 
   useEffect(() => {
     pickRequestRef.current += 1;
@@ -64,55 +60,20 @@ export function BrowserPanel({ active, scopeId, state, onState, onElementPicked 
    * 面板（见 LivePageSurface），网页版拿不到那条通道。
    */
   useEffect(() => {
-    if (!remote) { setFrame(undefined); return; }
-    if (!active || !activeTabId) { setFrame(undefined); return; }
-    let cancelled = false;
-    let timer: number | undefined;
-    const tick = async (): Promise<void> => {
-      try {
-        const next = await window.coilcoil.captureBrowserTab(scopeRef.current);
-        if (!cancelled && next) setFrame(next);
-      } catch {
-        // A tab that went away mid-capture just means the next frame is late.
-      }
-      if (!cancelled) timer = window.setTimeout(() => void tick(), REMOTE_FRAME_INTERVAL_MS);
-    };
-    void tick();
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [remote, active, activeTabId]);
+    setFrame(undefined);
+    if (!remote || !showingPage) return;
+    return watchRemoteFrames(() => window.coilcoil.captureBrowserTab(scopeId), setFrame);
+  }, [remote, showingPage, activeTabId, scopeId]);
 
   // 面板多大，正看着的那张页面就多大（主进程把它的离屏窗口改成这个尺寸，Agent 问窗口
   // 大小时也答这个）；面板收起、窗口藏起来时报 0，那张页面就按后台尺寸渲染。
   useLayoutEffect(() => {
     const host = hostRef.current;
     // 网页版报自己的面板大小，会把 Mac 上的页面改成手机那么窄。
-    if (!host || remote) return;
-    const update = (): void => {
-      const visible = active && document.visibilityState === "visible";
-      const rect = host.getBoundingClientRect();
-      if (!visible || !activeTabId || rect.width <= 0 || rect.height <= 0) {
-        void window.coilcoil.setBrowserUiViewport({ width: 0, height: 0 });
-        return;
-      }
-      void window.coilcoil.setBrowserUiViewport({ width: rect.width, height: rect.height });
-    };
-    const observer = new ResizeObserver(update);
-    observer.observe(host);
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    document.addEventListener("visibilitychange", update);
-    update();
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-      document.removeEventListener("visibilitychange", update);
-      void window.coilcoil.setBrowserUiViewport({ width: 0, height: 0 });
-    };
-  }, [active, activeTabId, remote]);
+    if (!host || remote || !showingPage) return;
+    // 主进程切换标签时会沿用面板尺寸，不必先把所有标签缩回后台尺寸再放大。
+    return watchBrowserViewport(host, (viewport) => void window.coilcoil.setBrowserUiViewport(viewport));
+  }, [showingPage, remote]);
 
   /**
    * Every toolbar action ends in a state refresh, so a failed one has to say so.

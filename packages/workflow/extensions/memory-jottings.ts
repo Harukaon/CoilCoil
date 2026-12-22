@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ProjectMemoryPaths } from "./memory-settings.ts";
 import { DEFAULT_MEMORY_IDLE_DELAY_MS } from "./memory-settings.ts";
-import { atomicWrite, canonicalPath, readUtf8, resolveProjectMemoryPaths, resolveProjectMemoryStorageRoot } from "./memory-storage.ts";
+import { atomicWrite, canonicalPath, resolveProjectMemoryPaths, resolveProjectMemoryStorageRoot } from "./memory-storage.ts";
 import { canonicalCandidate } from "./memory-worker-guard.ts";
 
 export interface MemoryInput { path: string; revision: string; kind: "session" | "note"; bytes: number }
@@ -17,25 +17,42 @@ const inside = (root: string, path: string): boolean => {
   return child === "" || child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 };
 
-async function processedInputs(paths: ProjectMemoryPaths): Promise<Record<string, string>> {
-  const raw = await readUtf8(join(paths.projectMemoryDir, INPUT_STATE));
-  if (!raw) return {};
+export async function processedInputs(paths: ProjectMemoryPaths): Promise<Record<string, string>> {
+  let raw: string;
+  try {
+    raw = await readFile(join(paths.projectMemoryDir, INPUT_STATE), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("记忆整理输入状态无效");
   return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
-export async function pendingMemoryNotes(paths: ProjectMemoryPaths): Promise<MemoryInput[]> {
-  const processed = await processedInputs(paths);
-  const result: MemoryInput[] = [];
+export async function* memoryNoteFiles(paths: ProjectMemoryPaths) {
   let names;
   try { names = await readdir(paths.notesDir, { withFileTypes: true }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
   for (const item of names.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!item.isFile() || !item.name.endsWith(".md")) continue;
+    if (!item.isFile() || !item.name.toLowerCase().endsWith(".md")) continue;
     const path = join(paths.notesDir, item.name);
-    const content = await readFile(path);
+    let content: Buffer;
+    try {
+      content = await readFile(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
     const revision = createHash("sha256").update(content).digest("hex");
+    yield { path, revision, content };
+  }
+}
+
+export async function pendingMemoryNotes(paths: ProjectMemoryPaths, revisions?: Record<string, string>): Promise<MemoryInput[]> {
+  const processed = revisions ?? await processedInputs(paths);
+  const result: MemoryInput[] = [];
+  for await (const { path, revision, content } of memoryNoteFiles(paths)) {
     if (processed[path] !== revision) result.push({ path, revision, kind: "note", bytes: content.byteLength });
   }
   return result;
@@ -79,7 +96,7 @@ export async function collectMemoryInputs(paths: ProjectMemoryPaths, currentSess
     const revision = `${info.size}:${info.mtimeMs}`;
     if (processed[path] !== revision) sessions.push({ path, revision, kind: "session", bytes: info.size });
   }
-  const notes = (await pendingMemoryNotes(paths)).slice(0, MAX_NOTE_INPUTS);
+  const notes = (await pendingMemoryNotes(paths, processed)).slice(0, MAX_NOTE_INPUTS);
   const selected = sessions.slice(0, MAX_SESSION_INPUTS);
   return { inputs: [...selected, ...notes], sessionFiles: selected.map((item) => item.path), noteFiles: notes.map((item) => item.path) };
 }

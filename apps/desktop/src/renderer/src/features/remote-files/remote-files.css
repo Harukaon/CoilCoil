@@ -1,0 +1,52 @@
+/* 远程文件面板借用右栏的 .inspector-pane：同一条栅格轨道、同一个宽度变量和拖动条，
+   收起时也走 .right-collapsed 的透明 + 清掉拖动声明那一套。只把行高改成随标题栏走，
+   让它和左边 Claude Code 标题栏底边对齐。 */
+.inspector-pane.remote-files-pane { grid-template-rows: auto minmax(0, 1fr); }
+.remote-files-header { position: relative; display: flex; grid-row: 1; min-width: 0; align-items: center; gap: 9px; padding: 14px calc(12px + var(--window-controls-width)) 14px 16px; border-bottom: 1px solid hsl(var(--th) var(--ts) var(--l-916)); }
+.remote-files-icon { flex-shrink: 0; color: hsl(var(--th) var(--ts) var(--l-457)); }
+.remote-files-title { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
+.remote-files-title strong { overflow: hidden; color: hsl(var(--th) var(--ts) var(--l-241)); font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.remote-files-title small { overflow: hidden; color: hsl(var(--th) var(--ts) var(--l-527)); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.remote-files-actions { display: flex; flex-shrink: 0; align-items: center; gap: 1px; }
+
+.remote-files-content { position: relative; display: flex; grid-row: 2; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
+.remote-file-tree { flex: 1; min-height: 0; overflow: auto; padding: 6px 5px 14px; }
+.remote-files-content.drop-root .remote-file-tree { border-radius: var(--radius-lg); box-shadow: inset 0 0 0 1px var(--c-green-solid); background: color-mix(in srgb, var(--c-green-solid) 6%, transparent); }
+.remote-file-row { display: flex; height: 27px; align-items: center; padding-right: 4px; border-radius: var(--radius-sm); color: hsl(var(--th) var(--ts) var(--l-349)); }
+.remote-file-row:hover, .remote-file-row:focus-within { background: hsl(var(--th) var(--ts) var(--l-920)); }
+.remote-file-row.drop-target { background: color-mix(in srgb, var(--c-green-solid) 14%, transparent); box-shadow: inset 0 0 0 1px var(--c-green-solid); }
+.remote-file-row.dotfile .remote-file-name, .remote-file-row.broken .remote-file-name { opacity: .62; }
+.remote-file-row.broken .remote-file-name { text-decoration: line-through; }
+.remote-file-main { display: flex; flex: 1; min-width: 0; height: 100%; align-items: center; gap: 5px; padding: 0; color: inherit; text-align: left; background: transparent; cursor: pointer; }
+.remote-file-twisty { display: inline-grid; flex: 0 0 13px; width: 13px; place-items: center; }
+.remote-file-name { flex: 1; min-width: 0; overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.remote-file-size { flex-shrink: 0; color: hsl(var(--th) var(--ts) var(--l-590)); font-size: 9px; font-variant-numeric: tabular-nums; }
+.remote-file-actions { display: none; flex-shrink: 0; align-items: center; gap: 1px; margin-left: 3px; }
+.remote-file-row:hover .remote-file-actions, .remote-file-row:focus-within .remote-file-actions { display: flex; }
+.remote-file-row:hover .remote-file-size, .remote-file-row:focus-within .remote-file-size { display: none; }
+.remote-file-actions button { display: grid; width: 21px; height: 21px; padding: 0; place-items: center; border-radius: var(--radius-sm); color: hsl(var(--th) var(--ts) var(--l-457)); background: transparent; cursor: pointer; }
+.remote-file-actions button:hover { color: hsl(var(--th) var(--ts) var(--l-145)); background: hsl(var(--th) var(--ts) var(--l-880)); }
+.remote-file-note { display: flex; min-height: 24px; align-items: center; gap: 6px; margin: 0; padding-right: 8px; color: hsl(var(--th) var(--ts) var(--l-590)); font-size: 10px; overflow-wrap: anywhere; }
+.remote-file-note.error { color: var(--c-red-solid); }
+.remote-file-note button, .remote-transfers-head button, .remote-transfer-actions button:not([aria-label]) { padding: 0; color: inherit; font-size: inherit; text-decoration: underline; background: transparent; cursor: pointer; }
+.remote-files-state { display: flex; align-items: center; flex-direction: column; gap: 10px; padding: 48px 20px; color: hsl(var(--th) var(--ts) var(--l-527)); font-size: 11px; line-height: 1.6; text-align: center; overflow-wrap: anywhere; white-space: pre-line; }
+.remote-files-state p { margin: 0; }
+.remote-files-state[role="alert"] { color: var(--c-red-solid); }
+.remote-files-state button { padding: 5px 12px; border: 1px solid hsl(var(--th) var(--ts) var(--l-861)); border-radius: var(--radius-md); color: hsl(var(--th) var(--ts) var(--l-349)); background: transparent; cursor: pointer; }
+
+.remote-transfers { flex-shrink: 0; max-height: 40%; overflow: auto; padding: 6px 8px 10px; border-top: 1px solid hsl(var(--th) var(--ts) var(--l-916)); }
+.remote-transfers ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.remote-transfers-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 6px; color: hsl(var(--th) var(--ts) var(--l-527)); font-size: 10px; }
+.remote-transfer { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 4px 7px; align-items: center; padding: 6px 4px; border-radius: var(--radius-md); color: hsl(var(--th) var(--ts) var(--l-349)); font-size: 10px; }
+.remote-transfer:hover { background: hsl(var(--th) var(--ts) var(--l-939)); }
+.remote-transfer-icon { color: hsl(var(--th) var(--ts) var(--l-457)); }
+.remote-transfer.done .remote-transfer-icon { color: var(--c-green-text); }
+.remote-transfer.error .remote-transfer-icon, .remote-transfer.error .remote-transfer-meta { color: var(--c-red-solid); }
+.remote-transfer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-transfer-actions { display: flex; align-items: center; gap: 6px; }
+.remote-transfer-actions button[aria-label] { display: grid; width: 18px; height: 18px; padding: 0; place-items: center; border-radius: var(--radius-sm); color: hsl(var(--th) var(--ts) var(--l-457)); background: transparent; cursor: pointer; }
+.remote-transfer-actions button[aria-label]:hover { color: hsl(var(--th) var(--ts) var(--l-145)); background: hsl(var(--th) var(--ts) var(--l-880)); }
+.remote-transfer-bar { grid-column: 2 / 4; height: 3px; overflow: hidden; border-radius: var(--radius-pill); background: hsl(var(--th) var(--ts) var(--l-906)); }
+.remote-transfer-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--c-green-solid); transition: width 160ms linear; }
+.remote-transfer-meta { grid-column: 2 / 4; min-width: 0; overflow: hidden; color: hsl(var(--th) var(--ts) var(--l-590)); font-size: 9px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.remote-transfer.error .remote-transfer-meta { white-space: normal; overflow-wrap: anywhere; }

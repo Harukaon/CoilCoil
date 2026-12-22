@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import compactionExtension, { COMPACTION_EVENT, keptTokens, mergedFileOps, planLayer1 } from "../extensions/compaction.ts";
+import { cleanupEstimateFactor, consecutiveCleanups } from "../extensions/compaction/policy.ts";
 import { isInputOverflow } from "../extensions/compaction/request.ts";
 import { InputTooLongError, summarize, type SummaryRequest } from "../extensions/compaction/summarize.ts";
 import {
@@ -93,6 +94,54 @@ test("第 1 层必须低于实际压缩线，避免高 reserve 配置下刚压�
   assert.ok(plan.estimatedAfter < 20_000 * 0.35);
   assert.ok(plan.estimatedAfter > 20_000 - 16_384);
   assert.equal(plan.accept, false);
+});
+
+test("轻量清理次数以当前分支为准，达到上限转摘要，完整摘要后重新计数", () => {
+  const cleanup = { type: "compaction", details: { coilcoil: { layer: 1 } }, summary: "" };
+  const old = { type: "compaction", summary: composeCleaned({ cleaned: "早期对话", files: "" }) };
+  const summary = { type: "compaction", details: { coilcoil: { layer: 2 } }, summary: "摘要" };
+  const branch = [old, { type: "custom" }, cleanup];
+  const count = consecutiveCleanups(branch as never);
+  assert.equal(count, 2);
+  assert.equal(consecutiveCleanups([...branch, summary] as never), 0);
+  assert.equal(consecutiveCleanups([...branch, summary, cleanup] as never), 1);
+  assert.equal(consecutiveCleanups(branch.slice(0, 1) as never), 1);
+  const base = { messages: conversation(), files: "", keptTokens: 20_000, overheadTokens: 10_000, contextWindow: 400_000 };
+  assert.equal(planLayer1({ ...base, consecutiveCleanups: 1 }).accept, true);
+  assert.equal(planLayer1({ ...base, consecutiveCleanups: count }).accept, false);
+  assert.equal(planLayer1({ ...base, consecutiveCleanups: count, maxConsecutiveCleanups: 3 }).accept, true);
+  assert.equal(planLayer1({ ...base, maxConsecutiveCleanups: 0 }).accept, false);
+  assert.equal(planLayer1({ ...base, reserveTokens: 350_000 }).accept, false);
+});
+
+test("只使用上次轻量清理后的首条同模型实际输入校准，避免估算误差累乘", () => {
+  const model = { provider: "p", id: "m", contextWindow: 400_000 };
+  const cleanup = { type: "compaction", details: { coilcoil: {
+    layer: 1, estimatedAfter: 135_000, rawEstimate: 90_000, contextWindow: model.contextWindow,
+  } } };
+  const message = { role: "assistant", provider: "p", model: "m", stopReason: "stop",
+    usage: { input: 100, cacheRead: 20_000, cacheWrite: 114_900, output: 1024 } };
+  const reply = { type: "message", message };
+  const branch = [cleanup, { type: "custom" }, reply, { type: "message", message: { ...message, usage: { input: 250_000 } } }];
+  const factor = cleanupEstimateFactor(branch as never, model);
+  assert.equal(factor, 1.5);
+  const plan = planLayer1({ messages: conversation(), files: "", overheadTokens: 14_000, keptTokens: 90_000,
+    contextWindow: 400_000, estimateFactor: factor });
+  assert.ok(plan.rawEstimate < plan.targetTokens && plan.estimatedAfter > plan.targetTokens && !plan.accept);
+  assert.equal(cleanupEstimateFactor(branch as never, { ...model, id: "other" }), 1);
+  assert.equal(cleanupEstimateFactor(branch as never, { ...model, contextWindow: 200_000 }), 1);
+  assert.equal(cleanupEstimateFactor([cleanup, { type: "message", message: { role: "user", content: "长".repeat(6_000) } }, reply] as never, model), 1);
+  assert.equal(cleanupEstimateFactor([cleanup, { type: "message", message: { ...message, stopReason: "error" } }, reply] as never, model), 1);
+  assert.equal(cleanupEstimateFactor([...branch, { type: "compaction", summary: "摘要" }] as never, model), 1);
+  assert.equal(cleanupEstimateFactor([cleanup, { ...reply, message: { ...message, usage: { ...message.usage, cacheWrite: 300_000 } } }] as never, model), 2);
+});
+
+test("保留区按编辑后的可见消息计量", () => {
+  const branch = [
+    { type: "message", id: "u", parentId: null, message: { role: "user", content: "长".repeat(1000) } },
+    { type: "context_edit", id: "e", parentId: "u", targetId: "u", replacement: { content: "短" } },
+  ];
+  assert.equal(keptTokens(branch as never, "u"), 5);
 });
 
 test("按预算切块，单条超大的按字切开", () => {
@@ -276,6 +325,21 @@ test("扩展：清完够小就停在第 1 层，不调模型", async () => {
   assert.ok(result.compaction.summary.includes("- config.json"), "附上改过的文件");
   assert.deepEqual(result.compaction.details.modifiedFiles, ["config.json"]);
   assert.ok(events.some((event) => event.phase === "done" && event.layer === 1));
+});
+
+test("扩展：重开已连续清理两次的会话，摘要失败也不会再写入一份清理稿", async () => {
+  const { handler, events, ctx } = harness();
+  const event = compactEvent(conversation());
+  const previous = composeCleaned({ cleaned: "较早对话", files: "" });
+  const branchEntries = [
+    { type: "compaction", id: "c1", parentId: null, summary: previous, firstKeptEntryId: "a" },
+    { type: "compaction", id: "c2", parentId: "c1", summary: previous, firstKeptEntryId: "a" },
+    { ...event.branchEntries[0], parentId: "c2" }, event.branchEntries[1],
+  ];
+  const result = await handler({ ...event, branchEntries, preparation: { ...event.preparation, previousSummary: previous } }, ctx(400_000, false));
+  assert.deepEqual(result, { cancel: true });
+  assert.ok(events.some((item) => item.phase === "layer1_planned" && item.decision === "cleanup_limit" && item.priorCleanups === 2));
+  assert.ok(events.some((item) => item.phase === "failed"));
 });
 
 test("扩展：第 2 层失败时明确取消（会话保持原样），不交回空结果让 Pi 拿原始历史再压", async () => {

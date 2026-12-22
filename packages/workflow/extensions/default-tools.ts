@@ -3,6 +3,7 @@ import {
   COILCOIL_ENGINEERING_STANDARDS,
   COILCOIL_WINDOWS_SHELL_STANDARDS,
 } from "./system/engineering-standards.ts";
+import { isChiefSession } from "./workspace-chief.ts";
 
 const DEFAULT_EXTRA_TOOLS = ["grep", "ls"];
 
@@ -51,17 +52,24 @@ export function withEngineeringStandards(
 }
 
 export default function defaultToolsExtension(pi: ExtensionAPI): void {
-  pi.on("session_start", () => {
+  pi.on("session_start", (_event, ctx) => {
+    const chief = Boolean(ctx && isChiefSession(ctx));
+    const available = typeof pi.getAllTools === "function"
+      ? new Set(pi.getAllTools().map((tool) => tool.name))
+      : undefined;
     const activeTools = new Set(pi.getActiveTools());
 
     for (const toolName of extraToolsForPlatform()) {
+      if (chief && toolName === "powershell") continue;
+      if (available && !available.has(toolName)) continue;
       activeTools.add(toolName);
     }
 
     pi.setActiveTools([...activeTools]);
   });
 
-  pi.on("before_agent_start", (event) => {
+  pi.on("before_agent_start", (event, ctx) => {
+    if (ctx && isChiefSession(ctx)) return undefined;
     const systemPrompt = withEngineeringStandards(event.systemPrompt);
     return systemPrompt === event.systemPrompt ? undefined : { systemPrompt };
   });

@@ -60,6 +60,7 @@ test("stopping a goal publishes its stopped state when the session journal is no
   await session.prompt("/goal Complete the offline fixture");
   assert.equal(active.goal?.status, "running");
   const before = readFileSync(journal, "utf8");
+  const persistedBranch = manager.getBranch();
   chmodSync(journal, 0o400);
 
   const result = await runtime.stopGoal();
@@ -70,6 +71,6 @@ test("stopping a goal publishes its stopped state when the session journal is no
   assert.equal(errors[0]?.extensionPath, "command:goal");
   assert.match(errors[0]?.error ?? "", /EACCES|EPERM/);
   assert.equal(readFileSync(journal, "utf8"), before, "failed persistence preserves the original journal");
-  const ended = manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY).at(-1);
-  assert.equal(ended?.type === "custom" && (ended.data as { status: string }).status, "stopped");
+  assert.ok(persistedBranch.some((entry) => entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY));
+  assert.deepEqual(manager.getBranch(), persistedBranch, "a failed append cannot become the parent of a later entry");
 });

@@ -45,6 +45,7 @@ import {
   outputPathFor,
   pruneTerminalOutput,
   serializeSession,
+  terminalFollowUp,
   toolResult,
 } from "./results.ts";
 import { waitForTerminal, waitForTerminalExit } from "./wait.ts";
@@ -179,8 +180,13 @@ export default function terminalExtension(pi: ExtensionAPI): void {
   const unsubscribeCancellation = pi.events.on(BACKGROUND_WAIT_CANCEL_CHANNEL, (raw) => {
     const request = raw as BackgroundWaitCancelRequest;
     const result = cancelBackgroundWork();
-    request.cancelled = result.cancelled;
-    request.completion = result.completion;
+    if (result.cancelled) {
+      request.cancelled = true;
+      const previous = request.completion;
+      request.completion = previous
+        ? Promise.all([previous, result.completion]).then(() => undefined)
+        : result.completion;
+    }
   });
   pi.on("agent_settled", async (event) => {
     try {
@@ -407,7 +413,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
       session.exitCode = exitCode;
       session.signal = exitSignal;
       session.endedAt = Date.now();
-      session.status = session.cleanup?.residualPids.length
+      session.status = session.cleanup && (!session.cleanup.verified || session.cleanup.residualPids.length)
         ? "cleanup_failed"
         : session.timeoutRequested
           ? "failed"
@@ -586,17 +592,15 @@ export default function terminalExtension(pi: ExtensionAPI): void {
       const session = findSession(params.id);
       if (params.action === "await") {
         signal?.throwIfAborted();
-        const existing = monitors.list().find((monitor) => monitor.terminalId === session.id && monitor.status === "watching");
         const mode = params.waitFor ? "match" : "exit";
-        if (existing && (existing.mode !== mode || mode === "match")) throw new Error(`Terminal ${session.id} already has ${existing.mode} monitor ${existing.id}; use monitor wait or stop it before changing the condition`);
-        const monitor = existing ?? monitorTerminal(session, {
+        const monitor = monitorTerminal(session, {
           description: params.waitFor ? `Wait for ${params.waitFor}` : `Wait for ${session.name} to exit`,
           mode,
           pattern: params.waitFor,
           cursor: params.cursor ?? session.defaultCursor,
         });
         const waiting = waitForMonitors([monitor.id]);
-        return { ...toolResult({ ...serializeSession(session), ...(waiting.details as object), monitor_id: monitor.id }), terminate: waiting.terminate };
+        return { ...terminalFollowUp({ ...serializeSession(session), ...waiting.details, monitor_id: monitor.id }), terminate: waiting.terminate };
       }
       if (params.action === "read") {
         const cursor = params.cursor ?? session.defaultCursor;
@@ -606,7 +610,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
         session.defaultCursor = snapshot.cursor;
         monitors.releaseWait([session.id]);
         notices.markObserved(session.id);
-        return toolResult({
+        return terminalFollowUp({
           ...serializeSession(session),
           wait,
           output: snapshot.output,
@@ -624,7 +628,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
         if (params.key) data += KEY_SEQUENCES[params.key];
         if (!data) throw new Error("terminal send requires input, enter, or key");
         session.pty.write(data);
-        return toolResult({ ...serializeSession(session), sentCharacters: Array.from(data).length });
+        return terminalFollowUp({ ...serializeSession(session), sentCharacters: Array.from(data).length });
       }
       if (params.action === "stop") {
         const monitored = monitors.list().filter((monitor) => monitor.terminalId === session.id && monitor.status === "watching");
@@ -634,7 +638,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
         const cleanup = await stopTerminal(session, params.force ?? false, params.timeoutMs ?? DEFAULT_STOP_TIMEOUT_MS);
         publishTerminalState(session);
         notices.markObserved(session.id);
-        return toolResult({ ...serializeSession(session), cleanup });
+        return { ...terminalFollowUp({ ...serializeSession(session), cleanup }), isError: session.status === "cleanup_failed" };
       }
       throw new Error(`Unsupported terminal action: ${params.action}`);
     },

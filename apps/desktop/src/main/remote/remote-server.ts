@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve as resolvePath } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { DesktopPlatform } from "../../shared/desktop-api";
 import { isTrustedAddress, RemoteAuth } from "./remote-auth";
 import { bridgeScript, pairingPage, REMOTE_INVOKE_CHANNELS } from "./remote-client";
+import { previewVideoRequest } from "../file-preview";
+import { REMOTE_VIDEO_PREFIX } from "../video-preview";
 
 const COOKIE = "coilcoil_remote";
 const BRIDGE_PATH = "/__remote/bridge.js";
@@ -211,13 +214,19 @@ export class RemoteServer {
     this.options.onClientsChanged?.();
   }
 
-  /** Push a main-process event to every paired client watching right now. */
-  broadcast(channel: string, payload: unknown): void {
+  /** File preview URLs belong only to the client that opened them. */
+  broadcast(channel: string, payload: unknown, ownerId?: string): void {
     if (this.clients.size === 0) return;
     const frame = JSON.stringify({ push: channel, payload });
-    for (const client of this.clients.keys()) {
+    for (const [client, id] of this.clients) {
+      if (ownerId !== undefined && ownerId !== id) continue;
       if (client.readyState === client.OPEN) client.send(frame);
     }
+  }
+
+  hasClient(ownerId: string): boolean {
+    for (const id of this.clients.values()) if (id === ownerId) return true;
+    return false;
   }
 
   connectedClients(): number {
@@ -245,6 +254,21 @@ export class RemoteServer {
 
     if (!this.allowed(request)) {
       send(response, 200, MIME[".html"], pairingPage(this.auth.username(), this.options.platform));
+      return;
+    }
+
+    if (path.startsWith(REMOTE_VIDEO_PREFIX)) {
+      const reply = await previewVideoRequest("remote", path + url.search, request.method ?? "", request.headers.range);
+      if (response.destroyed) {
+        reply.body?.destroy();
+        return;
+      }
+      response.writeHead(reply.status, { ...reply.headers, "Cross-Origin-Resource-Policy": "same-origin" });
+      if (!reply.body) response.end();
+      else {
+        // Seeking, closing the player or replacing the file cancels the previous request.
+        await pipeline(reply.body, response).catch(() => response.destroy());
+      }
       return;
     }
 

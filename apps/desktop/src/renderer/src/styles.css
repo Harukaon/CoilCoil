@@ -289,16 +289,19 @@ body.resizing-panels .app-shell > .inspector-pane { transition: none; }
 .project-tree.active > .project-row { color: hsl(var(--th) var(--ts) var(--l-137)); }
 .project-row { display: flex; width: 100%; min-width: 0; height: 32px; align-items: center; border-radius: var(--radius-lg); font-size: 13px; }
 .project-row:hover { background: hsl(var(--th) var(--ts) var(--l-888)); }
+.project-row.chief-active { color: hsl(var(--th) var(--ts) var(--l-122)); background: hsl(var(--th) var(--ts) var(--l-878)); font-weight: 500; }
 .project-row[draggable="true"] { cursor: grab; }
 .project-row.dragging { opacity: .45; cursor: grabbing; }
 .project-row.drop-target { box-shadow: inset 0 2px 0 var(--c-blue-solid); }
-.project-toggle { display: flex; min-width: 0; height: 100%; flex: 1; align-items: center; gap: 7px; padding: 0 0 0 8px; text-align: left; background: transparent; cursor: pointer; }
+.project-toggle { display: flex; flex: 0 0 auto; height: 100%; align-items: center; justify-content: center; padding: 0 4px 0 8px; background: transparent; cursor: pointer; }
 .project-leading { position: relative; display: grid; width: 15px; height: 15px; flex: 0 0 auto; place-items: center; }
 .project-folder-icon, .project-hover-icon { position: absolute; inset: 0; transition: opacity 120ms ease; }
 .project-hover-icon { opacity: 0; }
 .project-toggle:hover .project-folder-icon { opacity: 0; }
 .project-toggle:hover .project-hover-icon { opacity: 1; }
+.project-chief-trigger { display: flex; min-width: 0; height: 100%; flex: 1; align-items: center; gap: 6px; padding: 0 4px 0 3px; text-align: left; background: transparent; cursor: pointer; }
 .project-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-chief-pill { flex: 0 0 auto; padding: 1px 5px; border-radius: var(--radius-sm); color: hsl(var(--th) var(--ts) var(--l-300)); background: hsl(var(--th) var(--ts) var(--l-820)); font-size: 10px; font-weight: 500; line-height: 1.4; }
 /* 未读一律是绿点，运行中一律是转圈（见 WorkspaceSidebar 里的说明）。这里曾经
    是红点，用户说红色「有点突兀，感觉像错误一样」——「跑完了等你看」不是出错，
    所以界面里的点用绿色。Dock 角标不受这里影响，仍然是系统那个红底白字。 */
@@ -471,9 +474,11 @@ input.archive-search-input::placeholder { color: hsl(var(--th) var(--ts) var(--l
 .app-shell.left-collapsed .conversation-header { padding-left: 60px; }
 [data-platform="darwin"] .app-shell.left-collapsed .conversation-header { padding-left: 122px; }
 .conversation-title { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 2px; -webkit-user-select: none; user-select: none; }
+.conversation-title-row { display: flex; min-width: 0; align-items: center; gap: 8px; }
 .conversation-title strong, .conversation-title span { -webkit-user-select: none; user-select: none; }
-.conversation-title strong { display: block; width: 100%; max-width: 620px; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-title strong { display: block; min-width: 0; max-width: 620px; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-title span { color: hsl(var(--th) var(--ts) var(--l-531)); font-size: 10px; }
+.conversation-title .chief-session-badge { flex: 0 0 auto; padding: 1px 7px; border: 1px solid hsl(var(--th) var(--ts) var(--l-820)); border-radius: var(--radius-pill); color: hsl(var(--th) var(--ts) var(--l-300)); background: hsl(var(--th) var(--ts) var(--l-943)); font-size: 10px; font-weight: 500; line-height: 1.5; }
 .conversation-scroll { position: relative; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden; }
 .conversation-body { min-width: 0; min-height: 0; height: 100%; overflow-x: hidden; overflow-y: auto; padding: 30px clamp(12px, 2vw, 28px) 76px; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .conversation-pane.has-composer-activity .conversation-body { padding-bottom: 190px; }
@@ -600,6 +605,28 @@ input.archive-search-input::placeholder { color: hsl(var(--th) var(--ts) var(--l
 .markdown code { padding: 2px 5px; border-radius: var(--radius-sm); background: hsl(var(--th) var(--ts) var(--l-918)); font-family: var(--font-mono, "SFMono-Regular", Consolas, monospace); font-size: .88em; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .markdown pre { width: 100%; min-width: 0; max-width: 100%; overflow: auto; padding: 13px 14px; border: 1px solid hsl(var(--th) var(--ts) var(--l-861)); border-radius: var(--radius-3xl); background: hsl(var(--th) var(--ts) var(--l-935)); }
 .markdown pre code { padding: 0; background: transparent; }
+.markdown-diagram { margin: 0 0 12px; max-width: 100%; }
+.markdown-diagram > img { display: block; max-width: 100%; margin: 0 auto; padding: 10px; background: #f7f7f7; border-radius: var(--radius-3xl); }
+.markdown-diagram > details > summary { cursor: pointer; margin: 4px 0; }
+.markdown-html-widget { width: 100%; min-width: 0; max-width: 100%; margin: 0 0 12px; overflow: hidden; border: 1px solid hsl(var(--th) var(--ts) var(--l-861)); border-radius: var(--radius-3xl); background: hsl(var(--th) var(--ts) var(--l-1000)); }
+.markdown-html-widget-header { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; height: 32px; padding: 0 8px 0 12px; border-bottom: 1px solid hsl(var(--th) var(--ts) var(--l-906)); background: hsl(var(--th) var(--ts) var(--l-963)); }
+.markdown-html-widget.collapsed .markdown-html-widget-header { border-bottom: 0; }
+.markdown-html-widget-label { display: inline-flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 5px; padding: 0; background: transparent; color: hsl(var(--th) var(--ts) var(--l-457)); font-size: 11px; font-weight: 500; text-align: left; cursor: pointer; }
+.markdown-html-widget-label:hover { color: hsl(var(--th) var(--ts) var(--l-157)); }
+.markdown-html-widget-label > svg { flex: 0 0 auto; color: var(--c-blue-solid); }
+.markdown-html-widget-label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.markdown-html-widget-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; }
+.markdown-html-widget-btn { display: inline-flex; height: 22px; align-items: center; gap: 4px; padding: 0 7px; border-radius: var(--radius-md); color: hsl(var(--th) var(--ts) var(--l-457)); background: transparent; font-size: 10px; cursor: pointer; transition: color 120ms ease, background 120ms ease; }
+.markdown-html-widget-btn:hover { color: hsl(var(--th) var(--ts) var(--l-157)); background: hsl(var(--th) var(--ts) var(--l-906)); }
+.markdown-html-widget-btn.active { color: hsl(var(--th) var(--ts) var(--l-157)); background: hsl(var(--th) var(--ts) var(--l-886)); }
+.markdown-html-widget-btn.copied { color: var(--c-green-text); }
+.markdown-html-widget-body[hidden] { display: none; }
+.markdown-html-widget-stage { position: relative; width: 100%; min-width: 0; background: hsl(var(--th) var(--ts) var(--l-1000)); }
+.markdown-html-widget-stage.updating { opacity: 0.92; }
+.markdown-html-widget-frame { display: block; width: 100%; min-width: 0; border: 0; background: transparent; transition: height 140ms ease; }
+.markdown-html-widget-pending { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 76px; padding: 16px; color: hsl(var(--th) var(--ts) var(--l-531)); font-size: 12px; }
+.markdown-html-widget-source { padding: 10px; background: hsl(var(--th) var(--ts) var(--l-969)); }
+.markdown-html-widget-source .markdown-code-block { margin: 0; }
 /* The wrapper owns the block's spacing so the fold button sits inside it. */
 .markdown .markdown-code-block { position: relative; margin: 0 0 12px; }
 .markdown .markdown-code-block pre { margin: 0; }
@@ -630,6 +657,10 @@ input.archive-search-input::placeholder { color: hsl(var(--th) var(--ts) var(--l
 .markdown-file-link > svg { flex: 0 0 auto; color: hsl(var(--th) var(--ts) var(--l-457)); }
 .markdown-file-link-label { min-width: 0; overflow: hidden; font-family: var(--font-mono, "SFMono-Regular", Consolas, monospace); font-size: .84em; text-overflow: ellipsis; white-space: nowrap; }
 .markdown-file-link-location { flex: 0 0 auto; color: hsl(var(--th) var(--ts) var(--l-535)); font-family: var(--font-mono, "SFMono-Regular", Consolas, monospace); font-size: 10px; }
+.markdown-session-link { display: inline-flex; max-width: 100%; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid hsl(var(--th) var(--ts) var(--l-837)); border-radius: var(--radius-md); color: hsl(var(--th) var(--ts) var(--l-263)); background: hsl(var(--th) var(--ts) var(--l-943)); text-decoration: none; vertical-align: -3px; cursor: pointer; }
+.markdown-session-link:hover { border-color: hsl(var(--th) var(--ts) var(--l-769)); color: hsl(var(--th) var(--ts) var(--l-122)); background: hsl(var(--th) var(--ts) var(--l-890)); }
+.markdown-session-link > svg { flex: 0 0 auto; color: hsl(var(--th) var(--ts) var(--l-420)); }
+.markdown-session-link-label { min-width: 0; overflow: hidden; font-size: .88em; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .tool-activity { width: 100%; min-width: 0; max-width: 100%; margin: 0 0 18px; overflow: hidden; color: hsl(var(--th) var(--ts) var(--l-590)); font-size: 12px; }
 /* A distant closed summary keeps its measured height in the scroll flow, while
    Chromium can skip the subtree during panel-width reflow. Nearby summaries and
@@ -1289,24 +1320,17 @@ input.browser-find-input { width: min(180px, 36cqw); min-width: 80px; border: 0;
 .runtime-section > summary small { color: hsl(var(--th) var(--ts) var(--l-563)); font-size: 8px; font-weight: 500; }
 .runtime-section[open] > summary { border-bottom: 1px solid hsl(var(--th) var(--ts) var(--l-918)); border-radius: var(--radius-3xl) var(--radius-3xl) 0 0; }
 .runtime-section-body { display: grid; gap: 9px; padding: 10px; }
-.runtime-subagent-models { display: grid; gap: 8px; }
-.runtime-subagent-model-row { display: grid; min-width: 0; gap: 4px; }
-.runtime-subagent-model-row + .runtime-subagent-model-row { padding-top: 8px; border-top: 1px solid hsl(var(--th) var(--ts) var(--l-918)); }
-.runtime-subagent-model-row > span { display: flex; min-width: 0; align-items: baseline; justify-content: space-between; gap: 6px; }
-/* 没配模型的那一项：标题前面挂一个叉，说明文字换成「派发会被拒绝」。它不是警告
-   而是不可用——Agent 派它会直接吃到错误。 */
-.runtime-subagent-model-row > span > strong { display: inline-flex; align-items: center; gap: 4px; }
-.runtime-subagent-unavailable { flex: 0 0 auto; color: var(--c-red-muted); }
-.runtime-subagent-model-row.unconfigured > span > strong { color: hsl(var(--th) var(--ts) var(--l-457)); }
-.runtime-subagent-model-row strong { color: hsl(var(--th) var(--ts) var(--l-282)); font-size: 9px; }
-.runtime-subagent-model-row small { overflow: hidden; color: hsl(var(--th) var(--ts) var(--l-563)); font-size: 7.5px; text-overflow: ellipsis; white-space: nowrap; }
-.runtime-subagent-model-row .runtime-subagent-select { height: 30px; border-radius: var(--radius-lg); font-size: 9px; }
-/* A subagent the user wrote: where it lives, when that is the project, and the two buttons that change it. */
-.runtime-subagent-scope { flex: 0 0 auto; padding: 0 4px; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-457)); background: hsl(var(--th) var(--ts) var(--l-925)); font-size: 7.5px; font-style: normal; font-weight: 500; line-height: 13px; }
-.runtime-subagent-actions { display: inline-flex; flex: 0 0 auto; align-items: center; align-self: center; gap: 1px; }
-.runtime-subagent-icon { display: inline-grid; width: 20px; height: 20px; place-items: center; padding: 0; border: 0; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-527)); background: transparent; cursor: pointer; }
-.runtime-subagent-icon:hover { color: hsl(var(--th) var(--ts) var(--l-282)); background: hsl(var(--th) var(--ts) var(--l-925)); }
-.runtime-subagent-icon:focus-visible { outline: 2px solid hsl(var(--th) var(--ts) var(--l-547)); outline-offset: 1px; }
+.runtime-cache-controls { display: grid; gap: 8px; }
+.runtime-cache-notice-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 5px 10px; }
+.runtime-cache-notices { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.runtime-cache-notices li { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; }
+.runtime-cache-notices time, .runtime-cache-notices small { color: hsl(var(--th) var(--ts) var(--l-582)); }
+.runtime-model-row { display: grid; min-width: 0; gap: 4px; }
+.runtime-model-row + .runtime-model-row { padding-top: 8px; border-top: 1px solid hsl(var(--th) var(--ts) var(--l-918)); }
+.runtime-model-row > span { display: flex; min-width: 0; align-items: baseline; justify-content: space-between; gap: 6px; }
+.runtime-model-row strong { color: hsl(var(--th) var(--ts) var(--l-282)); font-size: 9px; }
+.runtime-model-row small { overflow: hidden; color: hsl(var(--th) var(--ts) var(--l-563)); font-size: 7.5px; text-overflow: ellipsis; white-space: nowrap; }
+.runtime-model-row .runtime-model-select { height: 30px; border-radius: var(--radius-lg); font-size: 9px; }
 .runtime-prompt-view, .runtime-prompt-editor, .runtime-memory-card { display: grid; gap: 8px; }
 .runtime-prompt-view pre { max-height: 260px; margin: 0; overflow: auto; padding: 8px; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-324)); background: hsl(var(--th) var(--ts) var(--l-955)); font: 8.5px/1.55 var(--font-mono, "SFMono-Regular", Consolas, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
 .runtime-prompt-editor p { margin: 0; color: hsl(var(--th) var(--ts) var(--l-541)); font-size: 8px; line-height: 1.45; }

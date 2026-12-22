@@ -29,7 +29,7 @@ export function agentDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
 
 export function skillInstallGuide(agentDir: string): string {
   return [
-    "在 CoilCoil 里装 Skill，本质就是把别人的 Skill 目录拷进系统目录——没有注册表，没有下载器。",
+    "在 Spark Agent 里装 Skill，本质就是把别人的 Skill 目录拷进系统目录——没有注册表，没有下载器。",
     "",
     "目录（按场景选一个，不要自己发明）：",
     `- 全局自维护：${join(agentDir, "skills")}（装到这里，所有项目都能用；这就是 install 干的事）`,
@@ -62,7 +62,7 @@ export function skillInstallGuide(agentDir: string): string {
 
 export function mcpSetupGuide(agentDir: string): string {
   return [
-    "在 CoilCoil 里配 MCP，本质就是改 mcp.json——但只改文件不够，改完必须 reload 会话、连上测通。",
+    "在 Spark Agent 里配 MCP，本质就是改 mcp.json——但只改文件不够，改完必须 reload 会话、连上测通。",
     "",
     "文件（都在系统目录里，不在项目里，别往仓库里写）：",
     `- 全局：${join(agentDir, "mcp.json")}（大部分 Server 放这里）`,
@@ -110,7 +110,7 @@ export function mcpAuthGuide(): string {
 
 export function modelSetupGuide(): string {
   return [
-    "在 CoilCoil 里配置模型，改的是服务商和模型目录，不是选择当前要用哪个模型。model area 不提供 set_default、use、session model 或 summarizer 操作。",
+    "在 Spark Agent 里配置模型，改的是服务商和模型目录，不是选择当前要用哪个模型。model area 不提供 set_default、use、session model 或 summarizer 操作。",
     "",
     "先用 op=list：",
     "- 返回所有内置/自定义服务商、凭据状态、启停状态、supportedApis，以及每个模型的完整能力字段。",

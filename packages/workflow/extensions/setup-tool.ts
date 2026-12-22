@@ -108,7 +108,7 @@ const WsConfigurationParams = Type.Object({
 
 export const CoilcoilParams = Type.Object({
   area: StringEnum(["guide", "mcp", "skill", "model"], {
-    description: "guide: read the tutorials first; mcp: inspect, configure, edit and connect MCP servers; skill: list, install, enable and disable Skills; model: configure model providers, model capabilities, metadata and subscription sign-in",
+    description: "guide: look up a tutorial by topic; mcp: inspect, configure, edit and connect MCP servers; skill: list, install, enable and disable Skills; model: configure model providers, model capabilities, metadata and subscription sign-in",
   }),
   op: Type.Optional(Type.String({
     description: "guide: skill / mcp / auth / model / read_doc; mcp: list/save/get_json/save_json/remove/enable/disable/discover/import/parse_snippet/connect/auth_start/auth_await_each/auth_finish/auth_cancel/auth_complete/logout/session_enable/session_disable; skill: list/install/enable/disable/remove/delete/session_enable/session_disable; model: list/save/remove/enable/disable/fetch_models/catalog/test/auth_start/auth_status/auth_await/auth_respond/auth_cancel/logout/ws_get/ws_save",
@@ -708,7 +708,7 @@ async function executeMcp(
       || method === "mcp_set_enabled" || method === "mcp_import" || method === "mcp_enable_imports") {
       const configuration = (data as { configuration?: unknown }).configuration;
       const done = method === "mcp_remove"
-        ? "已移除并 reload。配置来自别的工具时只是在 CoilCoil 里隐起来，源文件不动；重新 save 同名即可恢复。"
+        ? "已移除并 reload。配置来自别的工具时只是在 Spark Agent 里隐起来，源文件不动；重新 save 同名即可恢复。"
         : method === "mcp_set_enabled"
           ? `已${callParams.enabled === false ? "停用" : "启用"}并 reload，Agent 侧已生效。`
           : "已保存并 reload，Agent 侧已生效。";
@@ -731,7 +731,7 @@ async function executeMcp(
       const servers = discovery?.servers ?? [];
       const text = servers.length
         ? ["在别的工具里发现这些，还没搬过来（同名的不会覆盖）：",
-          ...servers.map((entry) => `- ${entry.origin ?? "?"} · ${entry.name ?? "?"}${entry.alreadyPresent ? "（已在 CoilCoil 里有同名）" : ""}`),
+          ...servers.map((entry) => `- ${entry.origin ?? "?"} · ${entry.name ?? "?"}${entry.alreadyPresent ? "（已在 Spark Agent 里有同名）" : ""}`),
         ].join("\n")
         : "别的工具里没发现可搬的 MCP 服务器。";
       return textResult(text, { area: "mcp", op, method, discovery });
@@ -807,10 +807,10 @@ async function executeSkill(
 export default function coilcoilSetupTool(pi: ExtensionAPI): void {
   pi.registerTool({
     name: COILCOIL_TOOL_NAME,
-    label: "CoilCoil",
+    label: "Spark Agent",
     description: [
-      "CoilCoil's own manual and configuration entry: area=guide serves the tutorials first (Skill / MCP / model providers); area=mcp inspects, edits and connects MCP servers (including browser authentication); area=skill lists, installs, enables and disables Skills; area=model configures providers, model capabilities, upstream metadata, connectivity and subscription OAuth.",
-      "Never edit these configuration files yourself with bash or any other tool. When the user asks you to set up MCP, install a Skill, configure a model provider, fill in model capabilities or sign in to a subscription, read the matching tutorial with area=guide first, then act.",
+      "Spark Agent's own manual and configuration entry. Use area=guide for tutorials (Skill / MCP / model providers). area=mcp inspects, edits and connects MCP servers (including browser authentication); area=skill lists, installs, enables and disables Skills; area=model configures providers, model capabilities, upstream metadata, connectivity and subscription OAuth.",
+      "Never edit these configuration files yourself with bash or any other tool. Call known list or status operations directly. Before configuring or authenticating, consult the matching area=guide tutorial once per topic. Reuse instructions already visible in this conversation unless the rules changed.",
       "Read bundled documents (architecture, requirements, roadmap) by name with area=guide + op=read_doc instead of scanning the directory.",
       "The model area only configures providers and the model catalog; it has no set_default, use, session model or summarizer, so do not try to change the current model selection through it.",
       "An mcp op=connect that reports needs-auth is not a failure: go through the four steps auth_start, hand the link to the user to click, auth_await_each, auth_finish. For subscription models use model op=auth_start, give the user the authUrl, then op=auth_await / auth_respond; this is the same runtime OAuth as MCP. Never curl an authorization address yourself.",

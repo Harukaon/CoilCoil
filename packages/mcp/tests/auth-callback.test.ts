@@ -128,3 +128,10 @@ test("退到备用端口这件事要能被看见", async (t) => {
   assert.notEqual(second.listeningPort, taken, "首选被占，应该退到下一个");
   assert.equal(second.fellBackFrom, taken, "退了就要说清楚是从哪个端口退的");
 });
+
+test("回调监听尚在启动时关闭也会释放端口", async (t) => {
+  const server = new McpAuthCallbackServer([0]);
+  t.after(() => server.close());
+  await Promise.all([server.listen(), server.close()]);
+  assert.equal(server.listeningPort, undefined);
+});

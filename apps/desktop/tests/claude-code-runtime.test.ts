@@ -38,17 +38,18 @@ const eventually = async (condition: () => boolean, message: string) => {
   }
 };
 
-async function fixture(context: TestContext, version = "2.1.314", inheritedEnv: NodeJS.ProcessEnv = {}) {
+async function fixture(context: TestContext, version = "2.1.314", inheritedEnv: NodeJS.ProcessEnv = {}, refreshMs = 60_000) {
   const directory = await mkdtemp(join(tmpdir(), "coil-claude-runtime-"));
   const imported: ClaudeCodeSession[] = [];
   const states: ClaudeCodeTerminalSnapshot[] = [];
+  const updates: ClaudeCodeSession[][] = [];
   const data: ClaudeCodeDataEvent[] = [];
   const historyCalls: { cwd: string; config: string; registrations: readonly { id: string; path?: string }[] }[] = [];
   let configDirectory = join(directory, ".claude");
   let beforeHistoryRead: (() => Promise<void>) | undefined;
-  const launches: { pty: FakePty; args: string[]; env: Record<string, string>; cwd: string }[] = [];
+  const launches: { pty: FakePty; args: string[]; env: NodeJS.ProcessEnv; cwd: string }[] = [];
   const options: ClaudeCodeRuntimeOptions = {
-    dataDir: directory, onSessions() {}, onState: (state) => states.push(state), onData: (event) => data.push(event),
+    dataDir: directory, onSessions: ({ sessions }) => updates.push(sessions), onState: (state) => states.push(state), onData: (event) => data.push(event),
     dependencies: {
       discover: async () => ({
         availability: { available: true, executable: "/fake/claude", version },
@@ -78,7 +79,7 @@ async function fixture(context: TestContext, version = "2.1.314", inheritedEnv: 
         launches.push({ pty, args, env: options!.env!, cwd: options!.cwd! });
         return pty as Pick<IPty, "pid" | "write" | "resize" | "kill" | "onData" | "onExit">;
       },
-      refreshMs: 60_000,
+      refreshMs,
       // Most lifecycle cases supply synthetic history metadata instead of files.
       resolveContinuation: async ({ id, path }) => ({ status: "unchanged", original: { id, path }, final: { id, path }, chain: [], files: [], issues: [] }),
     },
@@ -105,7 +106,7 @@ async function fixture(context: TestContext, version = "2.1.314", inheritedEnv: 
   }
   const stop = (index = 0, extra = {}) => hook(index, { hook_event_name: "Stop", background_tasks: [], session_crons: [], ...extra });
   const idle = (index = 0) => hook(index, { hook_event_name: "Notification", notification_type: "idle_prompt" });
-  return { directory, manager, imported, launches, states, data, hook, stop, idle, historyCalls, createManager,
+  return { directory, manager, imported, launches, states, data, hook, stop, idle, historyCalls, updates, createManager,
     useRealContinuations() { options.dependencies!.resolveContinuation = resolveClaudeCodeContinuation; },
     setConfigDirectory(value: string) { configDirectory = value; },
     expectDisposalFailure(value: ClaudeCodeRuntimeManager) { expectedDisposalErrors.add(value); },
@@ -119,6 +120,22 @@ async function fixture(context: TestContext, version = "2.1.314", inheritedEnv: 
     },
   };
 }
+
+test("idle history polls skip duplicate sidebar broadcasts but publish external changes", async (context) => {
+  const f = await fixture(context, undefined, {}, 10);
+  const { session } = await f.manager.open(f.directory);
+  // A timer tick can publish an empty list while the session directory is being created.
+  await eventually(() => f.updates.at(-1)?.some(item => item.id === session.id) === true, "opened session broadcast");
+  const broadcasts = f.updates.length, polls = f.historyCalls.length;
+  await eventually(() => f.historyCalls.length >= polls + 5, "idle polls");
+  assert.equal(f.updates.length, broadcasts);
+  f.imported.push({ ...session, path: join(f.directory, `${session.id}.jsonl`), title: "Changed externally" });
+  await eventually(() => f.updates.at(-1)?.[0]?.title === "Changed externally", "external title change");
+  const afterTitle = f.historyCalls.length;
+  await eventually(() => f.historyCalls.length >= afterTitle + 3, "unchanged polls after title change");
+  assert.equal(f.updates.length, broadcasts + 1);
+  assert.equal((await f.manager.list(f.directory))[0]?.title, "Changed externally");
+});
 
 test("new native sessions preserve CLI interaction, replay and generation-scoped events", async (context) => {
   const f = await fixture(context);
@@ -400,7 +417,7 @@ test("unregistered official history is never read, listed, or opened through the
   f.imported.push(external);
   assert.deepEqual(await f.manager.list(f.directory), []);
   await assert.rejects(f.manager.open(f.directory, external.id), /未由 Coil 登记/);
-  assert.deepEqual(f.historyCalls, []);
+  assert.equal(f.historyCalls.length, 0);
   assert.deepEqual(f.launches, []);
   const owned = await f.manager.open(f.directory);
   assert.deepEqual((await f.manager.list(f.directory)).map((session) => session.id), [owned.session.id]);

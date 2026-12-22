@@ -97,3 +97,24 @@ test("an observed root identity conflict is reported without signalling the repl
   assert.equal(stale.status, "cleanup_failed");
   assert.equal(replacement.session.endedAt, undefined);
 });
+
+test("a lost TTY during exit requires fresh confirmation and never authorizes a signal", { skip: process.platform === "win32", timeout: 10_000 }, async (t) => {
+  const command = ownPty();
+  t.after(command.close);
+  await command.ready;
+  const scan = await scanTerminalProcesses(command.session, new Set());
+  const root = scan.table.get(command.session.pid)!;
+  assert.ok(command.session.processIdentity);
+  await command.close();
+  // Stop joins a census taken between release of the controlling TTY and exit.
+  // The next census can confirm that this exact test process is gone.
+  command.session.processScanPromise = Promise.resolve({
+    table: new Map([[root.pid, { ...root, tty: "??" }]]),
+    owned: [], rootAlive: false, unverifiedPids: [root.pid],
+  }).finally(() => { command.session.processScanPromise = undefined; });
+  const report = await stopTerminal(command.session, false, 100);
+  assert.equal(report.verified, true);
+  assert.deepEqual(report.targetedPids, []);
+  assert.deepEqual(report.unverifiedPids ?? [], []);
+  assert.equal(report.signal, undefined);
+});

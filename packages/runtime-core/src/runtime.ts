@@ -104,11 +104,11 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
    */
   async cancelQueuedPrompt(id: string): Promise<{ cancelled: boolean; }> {
     const active = this.requireActive();
-    const head = active.promptQueue[0];
-    if (active.promptDrainInProgress && head?.id === id) {
+    const item = active.promptQueue.find((entry) => entry.id === id);
+    if (item?.sending) {
       throw new Error("这条消息已经开始发送，无法撤回。");
     }
-    if (active.promptQueue.find((item) => item.id === id)?.promoting) {
+    if (item?.promoting) {
       throw new Error("这条消息正在介入当前轮次，无法撤回。");
     }
     if (!this.removeQueuedPrompt(active, id)) return { cancelled: false };
@@ -262,15 +262,14 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
     const active = this.requireActive();
     const index = active.promptQueue.findIndex((item) => item.id === id);
     if (index < 0) return { promoted: false, steered: false };
-    if (active.promptDrainInProgress && index === 0) {
-      throw new Error("这条消息已经开始发送，无法介入。");
-    }
     const item = active.promptQueue[index]!;
+    if (item.sending) return { promoted: false, steered: false };
     if (item.promoting) return { promoted: true, steered: false };
     if (!this.canSteer(active)) {
-      if (index === 0) return { promoted: false, steered: false };
+      const firstWaiting = active.promptQueue[0]?.sending ? 1 : 0;
+      if (index === firstWaiting) return { promoted: false, steered: false };
       active.promptQueue.splice(index, 1);
-      active.promptQueue.unshift(item);
+      active.promptQueue.splice(firstWaiting, 0, item);
       this.publishPromptQueue(active);
       return { promoted: true, steered: false };
     }
@@ -464,7 +463,7 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
    * and Pi still has to echo its user message.
    */
   private dropQueuedPrompts(active: ActiveSession): number {
-    const keepHead = active.promptDrainInProgress && active.promptQueue.length > 0;
+    const keepHead = active.promptQueue[0]?.sending;
     const dropped = active.promptQueue.splice(keepHead ? 1 : 0);
     if (!dropped.length) return 0;
     this.publishPromptQueue(active);
@@ -556,6 +555,7 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
     }
     const firstUserMessage = reconstructed.messages.find((message) => message.role === "user");
     const summary: SessionSummary = {
+      ...(active.role ? { role: active.role } : {}),
       id: active.session.sessionId,
       path: sessionFile,
       cwd: active.cwd,
@@ -566,8 +566,8 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
     };
     const messages = reconstructed.messages;
     if (active.activeAssistantMessage && !messages.some((message) => message.id === active.activeAssistantMessage!.id)) {
-      const maxOrder = messages.reduce((max, message) => Math.max(max, message.order), -1);
-      messages.push({ ...active.activeAssistantMessage, order: maxOrder + 1 });
+      // A tool-only assistant entry advances the timeline without adding a message.
+      messages.push({ ...active.activeAssistantMessage, order: reconstructed.nextTimelineOrder });
     }
     const model = active.session.model;
     const usage = sessionUsage(active.session, active.contextClearings);
@@ -606,6 +606,7 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
       goal: active.goal,
       backgroundWait: active.backgroundWait ? { waiting: active.backgroundWait.waiting, monitorIds: [...active.backgroundWait.monitorIds] } : undefined,
       aborting: active.aborting === true,
+      ...(active.lastPromptError ? { lastPromptError: active.lastPromptError } : {}),
       responseMetrics: active.responseMetrics,
       responseMetricsHistory: active.responseMetricsHistory,
       contextUsage: usage.contextUsage,
@@ -633,6 +634,7 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
   }
 
   async dispose(): Promise<void> {
+    this.sessionIndexStore().flush();
     if (this.projectRefreshTimer) clearTimeout(this.projectRefreshTimer);
     if (this.mcpReloadTimer) clearTimeout(this.mcpReloadTimer);
     if (this.resourceReloadTimer) clearTimeout(this.resourceReloadTimer);

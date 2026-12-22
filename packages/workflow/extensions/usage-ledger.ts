@@ -14,6 +14,8 @@ export interface CoilUsageLedgerRecord {
   filePath?: string;
   durationMs?: number;
   firstTokenMs?: number;
+  generationStartMs?: number;
+  hiddenReasoning?: boolean;
   tokensPerSecond?: number;
   /** Summary calls have their own persisted entry identity. */
   dedupKey?: string;
@@ -39,6 +41,8 @@ export function recordCoilUsage(record: CoilUsageLedgerRecord, file = process.en
     subagent: /(?:^|[/\\])subagents(?:[/\\]|$)/.test(record.filePath ?? ""),
     ...(Number.isFinite(record.durationMs) && record.durationMs! >= 0 ? { durationMs: record.durationMs } : {}),
     ...(Number.isFinite(record.firstTokenMs) && record.firstTokenMs! >= 0 ? { firstTokenMs: record.firstTokenMs } : {}),
+    ...(Number.isFinite(record.generationStartMs) && record.generationStartMs! >= 0 ? { generationStartMs: record.generationStartMs } : {}),
+    ...(record.hiddenReasoning ? { hiddenReasoning: true } : {}),
     ...(Number.isFinite(record.tokensPerSecond) && record.tokensPerSecond! > 0 ? { tokensPerSecond: record.tokensPerSecond } : {}),
   };
   try {

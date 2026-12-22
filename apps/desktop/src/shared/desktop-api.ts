@@ -2,6 +2,7 @@ import type {
   DiagnosticLogBatch,
   BrowserElementSnapshot,
   FileNode,
+  McpProtocol,
   ProjectSelection,
   PromptImage,
   RuntimeCommand,
@@ -11,17 +12,19 @@ import type {
 
 export type { ProjectSelection } from "@coilcoil/runtime-protocol";
 import type { ClaudeCodeDesktopAPI } from "./claude-code";
+import type { SshFilesDesktopAPI } from "./ssh-files";
 import type { UsageScanRoot, UsageSource, UsageStatisticsQuery, UsageStatisticsResult } from "./usage-statistics";
 
 export type DesktopPlatform = "darwin" | "linux" | "win32";
 
-export type PreviewKind = "text" | "markdown" | "html" | "pdf" | "image";
+export type PreviewKind = "text" | "markdown" | "html" | "pdf" | "image" | "video";
 
 export interface FilePreviewDocument {
   id: string;
   path: string;
   name: string;
   kind: PreviewKind;
+  /** Videos carry a revocable stream URL. No video bytes travel over IPC. */
   content: string;
   truncated: boolean;
   updatedAt: number;
@@ -45,11 +48,12 @@ export interface BubbleShortcutState {
 export interface McpConnectionTestInput {
   url: string;
   headers?: Record<string, string>;
+  protocol?: McpProtocol;
 }
 
 /** What an MCP server answered when asked to shake hands. */
 export type McpConnectionTest =
-  | { ok: true; status: number; statusText: string; body: string }
+  | { ok: true; status: number; statusText: string; body: string; protocol?: string }
   | { ok: false; error: string };
 
 /** Which conversation the bubble was on when it handed over to the main window. */
@@ -152,6 +156,8 @@ export interface BrowserPageDialog {
 
 export interface BrowserStateSnapshot {
   scopeId: string;
+  /** Order IPC replies and pushed snapshots from the same browser runtime. */
+  revision?: number;
   tabs: BrowserTabSnapshot[];
   activeTabId?: string;
   /** 这个内置浏览器当前的缩放倍数，1 就是 100%。 */
@@ -442,7 +448,7 @@ export interface RemoteAccessInput {
   notes?: string;
 }
 
-export interface CoilCoilDesktopApi extends ClaudeCodeDesktopAPI {
+export interface CoilCoilDesktopApi extends ClaudeCodeDesktopAPI, SshFilesDesktopAPI {
   getUsageStatistics(query?: UsageStatisticsQuery): Promise<UsageStatisticsResult>;
   addUsageStatisticsRoot(path: string, source?: UsageSource): Promise<UsageScanRoot>;
   removeUsageStatisticsRoot(path: string): Promise<void>;

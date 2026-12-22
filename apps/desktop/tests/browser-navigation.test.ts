@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import type { WebContents } from "electron";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { loadGuestUrl, normalizeBrowserUrl } from "../src/main/browser-navigation.ts";
+import { loadGuestDocument, loadGuestUrl, normalizeBrowserUrl, watchBrowserNavigation } from "../src/main/browser-navigation.ts";
 import { isReusableBlankTab, orderTabsForUi } from "../src/main/browser-runtime-types.ts";
 
 test("browser navigation keeps ordinary web URLs", () => {
@@ -85,4 +87,39 @@ test("界面只显示当前挂载文件夹的标签页，不泄漏其他scope", 
     { tab: tabs[1], foreign: false },
   ]);
   assert.deepEqual(orderTabsForUi(tabs, "文件夹 C"), []);
+});
+
+test("主文档加载指示忽略 iframe、页内导航和被下一次导航取代的中止事件", () => {
+  const guest = Object.assign(new EventEmitter(), { isLoadingMainFrame: () => true });
+  const events: Array<boolean | string> = [];
+  watchBrowserNavigation(guest as unknown as WebContents, {
+    loading: (value) => events.push(value),
+    changed: () => events.push("changed"),
+    committed: () => events.push("committed"),
+  });
+  guest.emit("did-start-navigation", {}, "https://site.test/frame", false, false);
+  guest.emit("did-start-navigation", {}, "https://site.test/#anchor", true, true);
+  guest.emit("did-start-navigation", {}, "https://site.test/", false, true);
+  guest.emit("did-fail-load", {}, -3, "aborted", "https://old.test/", true);
+  guest.emit("did-fail-load", {}, -1, "frame", "https://site.test/frame", false);
+  guest.emit("did-navigate");
+  guest.emit("dom-ready");
+  assert.deepEqual(events, [true, "committed", "changed", false]);
+  guest.emit("did-start-navigation", {}, "https://site.test/", false, true);
+  guest.emit("did-fail-load", {}, -2, "failed", "https://site.test/", true);
+  guest.emit("did-start-navigation", {}, "https://site.test/", false, true);
+  guest.emit("render-process-gone");
+  assert.deepEqual(events.slice(-4), [true, false, true, false]);
+});
+
+test("链接在 DOM 就绪时可用，导航先结束时也释放监听", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const guest = Object.assign(new EventEmitter(), { isDestroyed: () => false, loadURL: () => promise });
+  const pending = loadGuestDocument(guest as unknown as WebContents, "https://site.test/");
+  guest.emit("dom-ready");
+  await pending;
+  assert.equal(guest.listenerCount("dom-ready"), 0);
+  resolve();
+  await loadGuestDocument(guest as unknown as WebContents, "https://site.test/");
+  assert.equal(guest.listenerCount("dom-ready"), 0);
 });

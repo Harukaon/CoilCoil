@@ -1,5 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { rendererPlatform } from "../../platform";
+import type { MarkdownSessionTarget } from "../conversation/markdownFileLinks";
+import { wantsNewFileTab } from "../files/filePaths";
 
 /**
  * Whether this click asked for the built-in browser rather than the real one.
@@ -32,11 +34,13 @@ export function useInAppBrowserLinks({
   scopeId,
   openBrowser,
   openFile,
+  openSession,
   reportError,
 }: {
   scopeId: string;
   openBrowser(): void;
-  openFile(path: string): void;
+  openFile(path: string, newTab: boolean): void;
+  openSession?: (target: MarkdownSessionTarget) => void;
   reportError(message: string): void;
 }): void {
   const openInApp = useCallback((url: string): void => {
@@ -67,6 +71,17 @@ export function useInAppBrowserLinks({
   useEffect(() => {
     const routeMarkdownLink = (event: MouseEvent): void => {
       const target = event.target instanceof Element ? event.target : undefined;
+      const sessionLink = target?.closest<HTMLAnchorElement>(".markdown-session-link");
+      if (sessionLink) {
+        const sessionPath = sessionLink.dataset.sessionPath;
+        const sessionId = sessionLink.dataset.sessionId;
+        if (sessionPath || sessionId) {
+          event.preventDefault();
+          event.stopPropagation();
+          openSession?.({ path: sessionPath, id: sessionId });
+          return;
+        }
+      }
       const fileLink = target?.closest<HTMLAnchorElement>(".markdown-file-link[data-file-path]");
       const filePath = fileLink?.dataset.filePath;
       if (filePath) {
@@ -80,7 +95,7 @@ export function useInAppBrowserLinks({
           });
           return;
         }
-        openFile(filePath);
+        openFile(filePath, wantsNewFileTab(event));
         return;
       }
       const anchor = target?.closest<HTMLAnchorElement>(".markdown a[href]");
@@ -97,5 +112,5 @@ export function useInAppBrowserLinks({
     };
     document.addEventListener("click", routeMarkdownLink, true);
     return () => document.removeEventListener("click", routeMarkdownLink, true);
-  }, [openFile, openLink, reportError]);
+  }, [openFile, openLink, openSession, reportError]);
 }

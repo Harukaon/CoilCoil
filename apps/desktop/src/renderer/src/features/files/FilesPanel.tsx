@@ -5,7 +5,9 @@ import type { FilePreviewDocument } from "../../../../shared/desktop-api";
 import { toastError } from "../../ui/toast";
 import { FilePreviewPane } from "./FilePreviewPane";
 import { FileTree } from "./FileTree";
-import { absoluteProjectPath, previewFileNode, removeTreeNode, replaceDirectoryChildren } from "./filePaths";
+import type { FileTabOptions } from "../inspector/useWorkspaceInspector";
+import type { FileEditor } from "./fileEditing";
+import { previewFileNode, removeTreeNode, replaceDirectoryChildren } from "./filePaths";
 import { useFilePanelSplit } from "./useFilePanelSplit";
 
 interface PreviewSelection {
@@ -26,38 +28,24 @@ function findFileNode(nodes: FileNode[], path: string): FileNode | undefined {
   return undefined;
 }
 
-function samePreviewPath(root: string, node: FileNode, document: FilePreviewDocument): boolean {
-  const expected = absoluteProjectPath(root, node.path).replaceAll("\\", "/");
-  const actual = document.path.replaceAll("\\", "/");
-  return actual === expected || actual.endsWith(`/${node.path.replaceAll("\\", "/")}`);
-}
-
-export function FilesPanel({ project, runtimeId, activeFilePath, onOpenFile, onCloseFile, onRemovePath }: {
+export function FilesPanel({ project, runtimeId, activeFilePath, editor, forceText = false, onOpenFile, onCloseFile, onRemovePath }: {
   project: ProjectSnapshot;
   runtimeId?: string;
   activeFilePath?: string;
-  onOpenFile?: (node: FileNode) => void;
-  onCloseFile?: (path: string) => void;
+  editor?: FileEditor;
+  forceText?: boolean;
+  onOpenFile: (node: FileNode, options?: FileTabOptions) => void;
+  onCloseFile: (path: string) => void;
   onRemovePath?: (path: string) => void;
 }): React.JSX.Element {
   const [tree, setTree] = useState<FileNode[]>(project.files);
-  const [selection, setSelection] = useState<PreviewSelection>();
+  const [opened, setSelection] = useState<PreviewSelection>();
+  const selection = opened?.node.path === activeFilePath ? opened : undefined;
   const previewIdRef = useRef<string | undefined>(undefined);
   const requestIdRef = useRef(0);
   const selectedNodeRef = useRef<FileNode | undefined>(undefined);
-  const dirtyRef = useRef(false);
+  const forceTextRef = useRef(false);
   const { previewShare, beginResize, handleResizeKeyDown } = useFilePanelSplit();
-
-  /**
-   * Switching files while an edit is unsaved would throw the typing away without
-   * a word, so the switch is refused and the editor stays put: the user saves or
-   * cancels first, both of which are one click away in the preview header.
-   */
-  const blockedByUnsavedEdit = useCallback((): boolean => {
-    if (!dirtyRef.current) return false;
-    toastError("当前文件有未保存的修改，请先保存或取消编辑。");
-    return true;
-  }, []);
 
   const releasePreview = useCallback((id?: string): void => {
     if (!id) return;
@@ -87,15 +75,13 @@ export function FilesPanel({ project, runtimeId, activeFilePath, onOpenFile, onC
 
   useEffect(() => window.coilcoil.onFilePreviewUpdated((document) => {
     const selectedNode = selectedNodeRef.current;
-    if (!selectedNode || !project.cwd) return;
-    if (document.id !== previewIdRef.current && !samePreviewPath(project.cwd, selectedNode, document)) return;
-    const previousId = previewIdRef.current;
-    previewIdRef.current = document.id;
-    if (previousId && previousId !== document.id) releasePreview(previousId);
+    // A late watcher event from another tab (even a file with the same
+    // basename) must never replace the document associated with this draft.
+    if (!selectedNode || document.id !== previewIdRef.current) return;
     setSelection((current) => current && current.node.path === selectedNode.path
       ? { node: current.node, document, loading: false }
       : current);
-  }), [project.cwd, releasePreview]);
+  }), []);
 
   useEffect(() => () => {
     requestIdRef.current += 1;
@@ -113,11 +99,11 @@ export function FilesPanel({ project, runtimeId, activeFilePath, onOpenFile, onC
     }
   };
 
-  const openPreview = useCallback(async (node: FileNode, forceText = false): Promise<void> => {
+  const openPreview = useCallback(async (node: FileNode, forceText: boolean): Promise<void> => {
     if (!project.cwd || node.kind !== "file") return;
-    if (node.path !== selectedNodeRef.current?.path && blockedByUnsavedEdit()) return;
     const requestId = ++requestIdRef.current;
     selectedNodeRef.current = node;
+    forceTextRef.current = forceText;
     const previousId = previewIdRef.current;
     previewIdRef.current = undefined;
     releasePreview(previousId);
@@ -138,22 +124,20 @@ export function FilesPanel({ project, runtimeId, activeFilePath, onOpenFile, onC
       if (requestId !== requestIdRef.current) return;
       setSelection({ node, loading: false, error: caught instanceof Error ? caught.message : String(caught) });
     }
-  }, [blockedByUnsavedEdit, project.cwd, releasePreview]);
+  }, [project.cwd, releasePreview]);
 
   useEffect(() => {
     if (!activeFilePath) {
       if (selectedNodeRef.current) closePreview();
       return;
     }
-    if (selectedNodeRef.current?.path === activeFilePath) return;
+    if (selectedNodeRef.current?.path === activeFilePath && forceTextRef.current === forceText) return;
     const node = findFileNode(tree, activeFilePath) ?? previewFileNode(activeFilePath);
-    void openPreview(node);
-  }, [activeFilePath, closePreview, openPreview, tree]);
+    void openPreview(node, forceText);
+  }, [activeFilePath, closePreview, forceText, openPreview, tree]);
 
   const removeNode = (path: string): void => {
     setTree((current) => removeTreeNode(current, path));
-    const selectedPath = selectedNodeRef.current?.path;
-    if (selectedPath === path || selectedPath?.startsWith(`${path}/`) || selectedPath?.startsWith(`${path}\\`)) closePreview();
     onRemovePath?.(path);
   };
 
@@ -168,17 +152,14 @@ export function FilesPanel({ project, runtimeId, activeFilePath, onOpenFile, onC
     >
       {selection ? (
         <FilePreviewPane
+          key={selection.node.path}
           preview={selection.document}
           root={project.cwd}
           loading={selection.loading}
           error={selection.error}
-          onDirtyChange={(dirty) => { dirtyRef.current = dirty; }}
-          onClose={() => {
-            if (blockedByUnsavedEdit()) return;
-            const path = selectedNodeRef.current?.path;
-            closePreview();
-            if (path) onCloseFile?.(path);
-          }}
+          editor={editor}
+          onEdit={(buffer) => onOpenFile(selection.node, { editor: buffer })}
+          onClose={() => onCloseFile(selection.node.path)}
         />
       ) : null}
       {selection ? (
@@ -201,14 +182,8 @@ export function FilesPanel({ project, runtimeId, activeFilePath, onOpenFile, onC
           root={project.cwd}
           selectedPath={selection?.node.path}
           onLoad={loadDirectory}
-          onOpen={(node) => {
-            onOpenFile?.(node);
-            void openPreview(node);
-          }}
-          onOpenAsText={(node) => {
-            onOpenFile?.(node);
-            void openPreview(node, true);
-          }}
+          onOpen={(node, newTab) => onOpenFile(node, { newTab })}
+          onOpenAsText={(node) => onOpenFile(node, { forceText: true })}
           onTrashed={removeNode}
         />
       </aside>

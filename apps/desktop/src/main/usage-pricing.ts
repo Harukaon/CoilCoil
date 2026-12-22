@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import retiredUsagePrices from "./retired-usage-prices.json" with { type: "json" };
 
 interface Rates { input: number; output: number; cacheRead: number; cacheWrite: number; tiers?: Array<Partial<Rates> & { inputTokensAbove: number }> }
 interface CatalogModel { id: string; cost?: Rates }
@@ -15,12 +16,14 @@ export interface UsagePriceInput {
 }
 
 const catalogs = new Map<string, Map<string, Rates>>();
+const retiredRates: Record<string, Record<string, Rates>> = retiredUsagePrices;
 const valid = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
 function catalog(provider: string): Map<string, Rates> {
   const cached = catalogs.get(provider);
   if (cached) return cached;
-  const result = new Map<string, Rates>();
+  // External session logs can still refer to models removed from the bundled catalog.
+  const result = new Map<string, Rates>(Object.entries(retiredRates[provider] ?? {}));
   try {
     const directory = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai")));
     const data = JSON.parse(readFileSync(join(directory, "providers", "data", `${provider}.json`), "utf8")) as Record<string, Record<string, CatalogModel>>;
@@ -52,7 +55,7 @@ function identity(input: UsagePriceInput): { provider: string; models: string[] 
   return { provider, models: [...new Set([model, canonical])] };
 }
 
-/** API list-price estimate from the shipped model catalog, never a billing claim. */
+/** Estimate usage at API list prices using the bundled current and retired model rates. */
 export function estimateUsageCost(input: UsagePriceInput): number | undefined {
   const counts = [input.inputTokens, input.outputTokens, input.cacheReadTokens, input.cacheWriteTokens];
   if (!counts.every((value) => Number.isSafeInteger(value) && value >= 0)) return undefined;

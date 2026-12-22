@@ -65,6 +65,8 @@ const child = fork(join(root, "apps/desktop/out/main/runtime.js"), [], {
     COILCOIL_SESSION_DIR: join(temporaryRoot, "sessions"),
     COILCOIL_LEGACY_AGENT_DIR: live ? join(homedir(), ".pi", "agent") : join(temporaryRoot, "no-legacy"),
     PI_MCP_ADAPTER_TEST_AUTH_STORE: "memory",
+    // An empty workspace still launches a manual memory worker. Exercise its failure offline.
+    PI_MEMORY_WORKER_BIN: join(temporaryRoot, "missing-memory-worker"),
   },
   stdio: ["ignore", "pipe", "pipe", "ipc"],
 });
@@ -286,7 +288,15 @@ try {
   if (modelsAfterBuiltinCredential.providers?.anthropic) {
     throw new Error("A built-in Pi API key must stay in auth.json instead of creating an anthropic models.json override.");
   }
-  const azure = builtinAfterCredential.providers.find((provider) => provider.id === "azure-openai-responses");
+  if (!live) {
+    for (const [provider, contextWindow] of [["openai-codex", 272000], ["openai", 272000], ["azure", 1050000]]) {
+      const astra = builtinAfterCredential.providers.find((item) => item.id === provider)?.models.find((model) => model.id === "gpt-6.3-astra");
+      assert.equal(astra?.contextWindow, contextWindow, `Unexpected GPT-6.3 Astra context for ${provider}`);
+      assert.equal(astra.maxTokens, 128000);
+      assert.equal(astra.thinkingLevelMap?.max, "max");
+    }
+  }
+  const azure = builtinAfterCredential.providers.find((provider) => provider.id === "azure");
   const azureFields = azure?.credential.methods.find((method) => method.id === "api-key")?.fields ?? [];
   if (!azure || !azureFields.some((field) => field.id === "AZURE_OPENAI_BASE_URL") || !azureFields.some((field) => field.id === "AZURE_OPENAI_RESOURCE_NAME")) {
     throw new Error("Azure OpenAI did not expose the endpoint/resource configuration required by Pi.");
@@ -337,11 +347,11 @@ try {
     throw new Error("Azure OpenAI credentials were not projected safely after saving.");
   }
   const authJson = JSON.parse(readFileSync(join(temporaryRoot, "agent", "auth.json"), "utf8"));
-  if (authJson["azure-openai-responses"]?.key !== azureSecret || authJson["azure-openai-responses"]?.env?.AZURE_OPENAI_BASE_URL !== "https://smoke-resource.openai.azure.com") {
+  if (authJson[azure.id]?.key !== azureSecret || authJson[azure.id]?.env?.AZURE_OPENAI_BASE_URL !== "https://smoke-resource.openai.azure.com") {
     throw new Error("Azure OpenAI key and endpoint were not stored together in Pi auth.json.");
   }
   const modelsAfterAzureCredential = JSON.parse(readFileSync(join(temporaryRoot, "agent", "models.json"), "utf8"));
-  if (modelsAfterAzureCredential.providers?.["azure-openai-responses"]) {
+  if (modelsAfterAzureCredential.providers?.[azure.id]) {
     throw new Error("Azure OpenAI connection settings must not create a custom models.json provider override.");
   }
   const savedMcp = await request({
@@ -411,11 +421,9 @@ try {
   ) {
     throw new Error(`The session runtime inspection bridge was incomplete: ${JSON.stringify(runtimeInspection)}`);
   }
-  await assert.rejects(
-    request({ type: "run_memory_now" }),
-    /还没有可供整理的历史记录/,
-  );
+  assert.deepEqual(await request({ type: "run_memory_now" }), { accepted: true });
   const emptyMemoryInspection = await waitForRuntimeInspection((inspection) => inspection.memory?.state === "failed");
+  assert.match(emptyMemoryInspection.memory.error, /missing-memory-worker.*ENOENT/);
   if (
     emptyMemoryInspection.memory?.source !== "manual"
     || !emptyMemoryInspection.memory.attemptId

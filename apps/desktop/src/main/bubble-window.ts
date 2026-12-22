@@ -92,7 +92,7 @@ function createBubbleWindow(host: BubbleHost): BrowserWindow {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    title: "CoilCoil",
+    title: "Spark Agent",
     webPreferences: {
       preload: host.preloadPath,
       contextIsolation: true,

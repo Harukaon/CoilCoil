@@ -147,13 +147,14 @@ export function ActivityPanel({
   const stoppedAgents = subagents.filter((item) => item.status === "stopped").length;
   const showTabs = availableTabs.length > 1;
   const title = tab === "commands" ? "命令" : tab === "goal" ? "目标" : tab === "queue" ? "队列" : "代理";
+  const waitingCount = queuedItems.filter((item) => item.status === "queued").length;
   const toggleExpanded = (): void => setExpanded((value) => !value);
   const toggleLabel = tab === "commands"
     ? `${commandItems.length}`
     : tab === "goal" && goal
       ? goalToggleLabel(goal)
       : tab === "queue"
-        ? `${queuedItems.length} 条待发`
+        ? (waitingCount ? `${waitingCount} 条待发` : "正在发送")
         : runningAgents
           ? `${runningAgents} 个运行中`
           : failedAgents
@@ -245,7 +246,7 @@ export function ActivityPanel({
         ) : tab === "queue" ? (
           <ol className="composer-queue-list" aria-label="排队中的消息">
             {queuedItems.map((item, index) => {
-              const promoting = item.status === "running";
+              const deliveryLabel = item.status === "sending" ? "正在发送" : item.status === "running" ? "正在介入当前轮次" : undefined;
               return (
               <li key={item.id}>
                 <span className="composer-queue-index" aria-hidden="true">{index + 1}</span>
@@ -254,20 +255,20 @@ export function ActivityPanel({
                 {onPromoteQueued ? (
                   <button
                     type="button"
-                    aria-label={promoting ? `第 ${index + 1} 条排队消息正在介入` : `让第 ${index + 1} 条排队消息介入当前轮次`}
-                    title={promoting ? "正在介入当前轮次…" : "介入当前轮次"}
-                    disabled={promoting}
+                    aria-label={deliveryLabel ? `第 ${index + 1} 条排队消息${deliveryLabel}` : `让第 ${index + 1} 条排队消息介入当前轮次`}
+                    title={deliveryLabel ?? "介入当前轮次"}
+                    disabled={Boolean(deliveryLabel)}
                     onClick={() => onPromoteQueued(item.id)}
                   >
-                    {promoting ? <LoaderCircle className="spin" size={12} /> : <ArrowUp size={12} />}
+                    {deliveryLabel ? <LoaderCircle className="spin" size={12} /> : <ArrowUp size={12} />}
                   </button>
                 ) : null}
                 {onCancelQueued ? (
                   <button
                     type="button"
                     aria-label={`撤回第 ${index + 1} 条排队消息`}
-                    title={promoting ? "正在发送，无法撤回" : "撤回"}
-                    disabled={promoting}
+                    title={deliveryLabel ? "正在发送，无法撤回" : "撤回"}
+                    disabled={Boolean(deliveryLabel)}
                     onClick={() => onCancelQueued(item.id)}
                   >
                     <X size={12} />

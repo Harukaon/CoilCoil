@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { MutableRefObject, RefObject } from "react";
 import type { ChatMessage, ToolRun } from "@coilcoil/runtime-protocol";
+import { HTML_WIDGET_GESTURE_EVENT } from "../features/conversation/htmlWidget";
 
 /**
  * How long after a real gesture a scroll event still counts as user-driven.
@@ -43,6 +44,9 @@ export function autoFollowAfterScroll({
  */
 export function gestureLeavesBottom(event: Event, previousTouchY?: number): boolean {
   if (event.type === "wheel") return (event as WheelEvent).deltaY < 0;
+  if (event.type === HTML_WIDGET_GESTURE_EVENT) {
+    return (event as CustomEvent<{ leavingBottom?: unknown }>).detail?.leavingBottom === true;
+  }
   if (event.type === "touchmove") {
     const touch = (event as TouchEvent).touches[0];
     // Dragging the finger down pulls earlier messages into view.
@@ -136,6 +140,7 @@ export function useConversationViewport({
     };
     const options = { capture: true, passive: true } as const;
     document.addEventListener("wheel", markGesture, options);
+    document.addEventListener(HTML_WIDGET_GESTURE_EVENT, markGesture, options);
     document.addEventListener("touchstart", onTouchStart, options);
     document.addEventListener("touchmove", markGesture, options);
     document.addEventListener("keydown", markGesture, { capture: true });
@@ -147,6 +152,7 @@ export function useConversationViewport({
     window.addEventListener("blur", releasePointer);
     return () => {
       document.removeEventListener("wheel", markGesture, options);
+      document.removeEventListener(HTML_WIDGET_GESTURE_EVENT, markGesture, options);
       document.removeEventListener("touchstart", onTouchStart, options);
       document.removeEventListener("touchmove", markGesture, options);
       document.removeEventListener("keydown", markGesture, { capture: true });

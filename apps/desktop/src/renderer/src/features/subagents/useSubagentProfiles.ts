@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SubagentProfilesSnapshot } from "@coilcoil/runtime-protocol";
+import type { Dispatch, SetStateAction } from "react";
+import type { SubagentConfiguration, SubagentProfileModels, SubagentProfilesSnapshot } from "@coilcoil/runtime-protocol";
 
 /**
  * The subagent profiles the open project can use, read off disk.
@@ -12,11 +13,14 @@ import type { SubagentProfilesSnapshot } from "@coilcoil/runtime-protocol";
 export function useSubagentProfiles(runtimeId: string | undefined, cwd: string | undefined): {
   profiles: SubagentProfilesSnapshot["profiles"];
   availableTools: string[];
+  models: SubagentProfileModels;
+  setModels: Dispatch<SetStateAction<SubagentProfileModels>>;
   loading: boolean;
   error?: string;
   reload: () => Promise<void>;
   replace: (snapshot: SubagentProfilesSnapshot) => void;
 } {
+  const [models, setModels] = useState<SubagentProfileModels>({});
   const [snapshot, setSnapshot] = useState<SubagentProfilesSnapshot>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -27,9 +31,14 @@ export function useSubagentProfiles(runtimeId: string | undefined, cwd: string |
     const ticket = ++latest.current;
     setLoading(true);
     try {
-      const result = await window.coilcoil.request<SubagentProfilesSnapshot>({ type: "list_subagent_profiles", cwd }, runtimeId);
+      // A draft has no inspection snapshot. Load both pieces from disk before allowing edits.
+      const [result, configuration] = await Promise.all([
+        window.coilcoil.request<SubagentProfilesSnapshot>({ type: "list_subagent_profiles", cwd }, runtimeId),
+        window.coilcoil.request<SubagentConfiguration>({ type: "get_subagent_configuration" }, runtimeId),
+      ]);
       if (ticket !== latest.current) return;
       setSnapshot(result);
+      setModels(configuration.models);
       setError(undefined);
     } catch (caught) {
       if (ticket !== latest.current) return;
@@ -51,5 +60,5 @@ export function useSubagentProfiles(runtimeId: string | undefined, cwd: string |
     setLoading(false);
   }, []);
 
-  return { profiles: snapshot?.profiles ?? [], availableTools: snapshot?.availableTools ?? [], loading, error, reload, replace };
+  return { models, setModels, profiles: snapshot?.profiles ?? [], availableTools: snapshot?.availableTools ?? [], loading, error, reload, replace };
 }

@@ -26,6 +26,9 @@ import {
   type SubagentProfile,
 } from "./subagents/profiles.ts";
 import {
+  SUBAGENT_VISIBILITY_REQUEST, subagentSettingsChanged, type SubagentVisibilityRequest,
+} from "./subagents/configuration.ts";
+import {
   acquireRunControl,
   type ChildRun,
   createRunId,
@@ -62,21 +65,22 @@ const DEFAULT_RESUME_PROMPT = "继续之前的任务：检查并完成未完成�
 const BUILTIN_AGENTS_DIR = fileURLToPath(new URL("../agents", import.meta.url));
 
 const SUBAGENT_ACTIONS = ["run", "status", "stop", "resume"] as const;
+const NO_DISPATCH = "No subagent profiles are available. Do the work directly in the main session. Do not attempt a dispatch.";
 
 const SubagentParams = Type.Object({
   action: Type.Optional(
     StringEnum(SUBAGENT_ACTIONS, { description: "run dispatches; status queries; stop stops; resume continues a finished subagent. Default run." }),
   ),
-  agent: Type.Optional(Type.String({ description: "Subagent profile name (such as explore, reviewer, worker, hacker); it applies the preset prompt, the user-configured model and the tool scope. Omit it to dispatch with the default configuration." })),
+  agent: Type.Optional(Type.String({ description: "Required for run. Use an available profile by its exact name. There is no implicit default. Omit for status, stop and resume." })),
   task: Type.Optional(Type.String({ description: "Required for action=run; with action=resume it is an extra instruction, and omitting it continues the original task." })),
   background: Type.Optional(Type.Boolean({ description: "Default false: after dispatch, block until the subagent finishes and return its result. When true, return a runId immediately; the subagent runs in the background and reports back automatically when it is done." })),
-  worktree: Type.Optional(Type.Boolean({ description: "When true the subagent works on its own git worktree branch, which suits parallel writes; when omitted it follows the profile setting (on by default for worker)." })),
+  worktree: Type.Optional(Type.Boolean({ description: "Use an isolated git worktree for parallel writes. Defaults to the profile setting." })),
   runId: Type.Optional(Type.String({ description: "Target run for action=status/stop/resume; with status, omit it to list all runs." })),
 });
 
 interface ResolvedModel {
-  model?: Model<never>;
-  label?: string;
+  model: Model<never>;
+  label: string;
 }
 
 interface SubagentToolOutcome {
@@ -95,10 +99,6 @@ function truncate(text: string, maxChars: number): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolveWait) => setTimeout(resolveWait, ms));
-}
-
-function modelLabel(model: Model<never> | undefined): string | undefined {
-  return model ? `${model.provider}/${model.id}` : undefined;
 }
 
 /** The profiles the short-lived single-`model` settings file used to cover. */
@@ -120,7 +120,7 @@ export function configuredSubagentModel(value: unknown, profileName: string | un
     : {};
   if (Object.hasOwn(models, profileName)) {
     const selected = models[profileName];
-    if (typeof selected === "string") return selected.trim();
+    return typeof selected === "string" ? selected.trim() : "";
   }
   // Preserve the behavior of the short-lived single-model configuration. It only ever
   // covered the profiles that existed then, so it does not reach newer or user-written ones.
@@ -129,32 +129,33 @@ export function configuredSubagentModel(value: unknown, profileName: string | un
     : "";
 }
 
-function readConfiguredSubagentModel(profileName: string | undefined): string {
+function readSubagentSettings(agentDir: string): { settings?: { models?: Record<string, unknown> }; error?: string } {
   try {
-    const path = join(getAgentDir(), "subagent-settings.json");
-    if (!existsSync(path)) return "";
-    return configuredSubagentModel(JSON.parse(readFileSync(path, "utf8")), profileName);
-  } catch {
-    return "";
+    const settings = JSON.parse(readFileSync(join(agentDir, "subagent-settings.json"), "utf8"));
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)
+      || ("models" in settings && (!settings.models || typeof settings.models !== "object" || Array.isArray(settings.models)))) {
+      return { error: "子 Agent 配置格式无效。" };
+    }
+    return { settings };
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : { error: "无法读取子 Agent 配置。" };
   }
 }
 
-function resolveModel(query: string | undefined, ctx: ExtensionContext): ResolvedModel | { error: string } {
-  if (!query || !query.trim()) {
-    const inherited = ctx.model as Model<never> | undefined;
-    return { model: inherited, label: modelLabel(inherited) };
-  }
+function resolveModel(query: string, ctx: ExtensionContext, policy: SubagentVisibilityRequest): ResolvedModel | { error: string } {
+  if (policy.error) return { error: policy.error };
   const normalized = query.trim();
   const separator = normalized.indexOf("/");
   if (separator <= 0 || separator === normalized.length - 1) {
-    return { error: `模型格式无效：${normalized}，应为 provider/model-id。` };
+    return { error: "模型格式无效，应为 provider/model-id。" };
   }
   const provider = normalized.slice(0, separator).trim();
   const modelId = normalized.slice(separator + 1).trim();
+  if (policy.visible && !policy.visible(provider, modelId)) return { error: "服务商已停用或模型不在启用的目录中。" };
   const model = ctx.modelRegistry.find(provider, modelId) as Model<never> | undefined;
-  if (!model) return { error: `未找到模型：${normalized}。` };
-  if (!ctx.modelRegistry.hasConfiguredAuth(model)) return { error: `模型 ${normalized} 尚未配置 API Key。` };
-  return { model, label: modelLabel(model) };
+  if (!model) return { error: "未找到配置的模型。" };
+  if (!ctx.modelRegistry.hasConfiguredAuth(model)) return { error: "模型账号尚未认证。" };
+  return { model, label: `${model.provider}/${model.id}` };
 }
 
 export function resumeToolsForRun(run: ChildRun, profile?: SubagentProfile): string[] | undefined {
@@ -295,13 +296,21 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
   let sessionId: string | undefined;
   let sessionContext: ExtensionContext | undefined;
   let profiles = new Map<string, SubagentProfile>();
-  /** What the tool description says about the profiles the user added; empty when there are none. */
-  let customProfileCatalog = "";
+  let agentDir = getAgentDir();
+  let dispatchDescription = NO_DISPATCH;
+  let settingsChanged = false;
+  const observedProviders = new Set<string>();
+  const invalidate = (message: unknown): void => {
+    const change = message as { agentDir?: string; cwd?: string; provider?: string } | undefined;
+    if (change?.agentDir !== agentDir || (change.cwd && change.cwd !== sessionCwd)) return;
+    if (change.provider && !observedProviders.has(change.provider)) return;
+    settingsChanged = true;
+  };
 
   const reloadProfiles = (cwd: string): void => {
     profiles = loadProfiles({
       builtinDir: BUILTIN_AGENTS_DIR,
-      userDir: join(getAgentDir(), "agents"),
+      userDir: join(agentDir, "agents"),
       projectDir: join(cwd, ".coilcoil", "agents"),
     });
   };
@@ -310,6 +319,57 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
   // files are read again at each use, so one written a moment ago is there without a restart.
   const refreshProfiles = (): void => {
     if (sessionCwd) reloadProfiles(sessionCwd);
+  };
+
+  // Resolve all profiles against a single settings snapshot. Also recheck on
+  // explicit use, since edits from another process have no local notification.
+  const refreshDispatch = (ctx: ExtensionContext) => {
+    refreshProfiles();
+    const { settings, error } = readSubagentSettings(agentDir);
+    const resolutions = new Map<string, ResolvedModel | { error: string }>();
+    observedProviders.clear();
+    let policy: SubagentVisibilityRequest | undefined;
+    for (const profile of profiles.values()) {
+      const malformed = settings?.models && Object.hasOwn(settings.models, profile.name)
+        && typeof settings.models[profile.name] !== "string";
+      if (error || malformed) {
+        resolutions.set(profile.name, { error: error ?? "子 Agent 模型配置无效。" });
+        continue;
+      }
+      const query = configuredSubagentModel(settings, profile.name) || profile.model?.trim();
+      if (!query) continue;
+      if (!policy) {
+        policy = {};
+        pi.events.emit(SUBAGENT_VISIBILITY_REQUEST, policy);
+      }
+      observedProviders.add(query.split("/", 1)[0].trim());
+      resolutions.set(profile.name, resolveModel(query, ctx, policy));
+    }
+    const usable = (profile: SubagentProfile): boolean => {
+      const resolution = resolutions.get(profile.name);
+      return Boolean(resolution && "model" in resolution);
+    };
+    const ready = [...profiles.values()].filter(usable);
+    const builtins = ready.filter((profile) => profile.source === "builtin");
+    const description = ready.length ? [
+      "For run, always specify agent by name. Use only these available profiles, without first calling status.",
+      ...builtins.map((profile) => `${profile.name}: ${profile.description ?? ""}`),
+      formatCustomProfiles(profiles, usable),
+      "If no available profile fits the task, do the work directly.",
+    ].filter(Boolean).join(" ") : NO_DISPATCH;
+    settingsChanged = false;
+    if (description !== dispatchDescription) {
+      dispatchDescription = description;
+      registerSubagentTool();
+    }
+    const catalog = () => formatProfileCatalog(profiles, (profile) => {
+      const resolution = resolutions.get(profile.name);
+      return resolution && "model" in resolution ? resolution.label : resolution;
+    });
+    const advice = () => ready.length
+      ? `请指定与任务相符的 agent（可用：${ready.map((item) => item.name).join("、")}），没有合适角色就由主会话直接完成。`
+      : "没有可用角色，请由主会话直接完成，不要重试派发。";
+    return { resolutions, catalog, advice };
   };
 
   const flushNow = (): void => {
@@ -638,10 +698,10 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
       throw new Error(`并发子 Agent 已达上限（${MAX_CONCURRENT_CHILDREN}），请等待已有运行结束。`);
     }
     const profileName = params.agent?.trim();
-    refreshProfiles();
+    const { resolutions, advice, catalog } = refreshDispatch(sessionContext ?? ctx);
     const profile = profileName ? profiles.get(profileName) : undefined;
     if (profileName && !profile) {
-      throw new Error(`未找到子 Agent profile：${profileName}。\n${formatProfileCatalog(profiles, (item) => readConfiguredSubagentModel(item.name) || item.model)}`);
+      throw new Error(`未找到子 Agent profile：${profileName}。\n${advice()}\n${catalog()}`);
     }
     // 每个 profile 用哪个模型完全由用户配置；工具 schema 里没有 model 参数，Agent
     // 无法绕过。自定义 profile 可以在自己的 frontmatter 里写 model，那同样算配置
@@ -650,20 +710,17 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
     // 没配置就不给用。以前这里退回主会话模型，等于让派发方替用户做了选择——一个
     // 本该跑在便宜模型上的侦察子 Agent，会悄悄用主会话那个贵的跑完。宁可直接不
     // 可用，让 Agent 换别的办法，也好过用错模型跑一遍。
-    const configuredModel = readConfiguredSubagentModel(profile?.name);
-    const modelQuery = configuredModel || profile?.model;
-    if (!modelQuery || !modelQuery.trim()) {
-      const who = profile?.name ? `子 Agent「${profile.name}」` : "默认子 Agent";
+    const resolved = profile && resolutions.get(profile.name);
+    if (!resolved) {
+      const who = profile?.name ? `子 Agent「${profile.name}」` : "未指定 agent，默认子 Agent";
       throw new Error(
         `${who}不可用：用户还没有为它配置模型。`
-        + `\n模型只能由用户在「运行时 → 子 Agent 模型」里配置，你无法代为选择，也不要重试这次派发。`
-        + `\n请改用其他方式完成这项工作（例如自己直接读文件、跑命令），或换一个已配置模型的 profile。`
-        + `\n${formatProfileCatalog(profiles, (item) => readConfiguredSubagentModel(item.name) || item.model)}`,
+        + `\n模型只能由用户在「设置 → 子 Agent」里配置，你无法代为选择，也不要重试这次派发。`
+        + `\n${advice()}`,
       );
     }
     const modelInherited = false;
-    const resolved = resolveModel(modelQuery, ctx);
-    if ("error" in resolved) throw new Error(resolved.error);
+    if ("error" in resolved) throw new Error(`子 Agent「${profileName}」不可用：${resolved.error}\n${advice()}`);
 
     const background = params.background === true;
     const useWorktree = params.worktree ?? profile?.worktree ?? false;
@@ -781,9 +838,9 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
   const executeStatus = (params: { runId?: string }): SubagentToolOutcome => {
     const query = params.runId?.trim();
     if (!query) {
-      refreshProfiles();
       const runs = registry.list();
-      const catalog = formatProfileCatalog(profiles, (item) => readConfiguredSubagentModel(item.name) || item.model);
+      const current = sessionContext && refreshDispatch(sessionContext);
+      const catalog = current ? `${current.advice()}\n${current.catalog()}` : formatProfileCatalog(profiles);
       if (runs.length === 0) return { content: [{ type: "text", text: `当前会话还没有派发过子 Agent。\n${catalog}` }], details: { error: "no-runs" } };
       const lines = runs.map((run) => `${run.runId} · ${run.agent} · ${run.status}${run.background ? " · 后台" : ""} · ${truncate(run.task, 120)}`);
       return { content: [{ type: "text", text: `共 ${runs.length} 个子 Agent 运行：\n${lines.join("\n")}\n\n${catalog}` }], details: { error: "no-runs" } };
@@ -861,14 +918,14 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
     sessionCwd = ctx.cwd;
     sessionDir = ctx.sessionManager.getSessionDir();
     sessionId = ctx.sessionManager.getSessionId();
-    reloadProfiles(ctx.cwd);
-    // The tool is registered before the profiles are known. If the user has added some, say so in
-    // its description now, or the main agent would have no way to know they exist.
-    const catalog = formatCustomProfiles(profiles, (item) => Boolean(readConfiguredSubagentModel(item.name) || item.model));
-    if (catalog !== customProfileCatalog) {
-      customProfileCatalog = catalog;
-      registerSubagentTool();
-    }
+    agentDir = getAgentDir();
+    refreshDispatch(ctx);
+    subagentSettingsChanged.unsubscribe(invalidate);
+    subagentSettingsChanged.subscribe(invalidate);
+  });
+
+  pi.on("before_agent_start", (_event, ctx) => {
+    if (settingsChanged) refreshDispatch(ctx);
   });
 
   pi.events.on(SUBAGENT_RPC_REQUEST_CHANNEL, async (raw: unknown) => {
@@ -953,6 +1010,7 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", async () => {
+    subagentSettingsChanged.unsubscribe(invalidate);
     detached = true;
     if (flushTimer) {
       clearTimeout(flushTimer);
@@ -970,16 +1028,16 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
     pi.registerTool({
       name: "subagent",
       label: "Subagent",
-      description: [
+      description: dispatchDescription === NO_DISPATCH
+        ? `${NO_DISPATCH} Run always requires a named agent. Use status after settings change or to inspect prior runs. Stop and resume target an existing runId.`
+        : [
         "Dispatch and manage subagents. A subagent runs in its own session and suits tasks that need a lot of context (searching, reading, code changes); only its summarized result comes back, so the main session's context is not used up.",
-        "Delegate work that needs heavy file reading or searching, or any self-contained chunk, to a subagent; send several independent subtasks as multiple subagent calls in the same message so they run in parallel.",
+        dispatchDescription,
+        "Send independent subtasks as multiple subagent calls in the same message to run them in parallel.",
         "The task you pass must be self-contained: give the background, the key paths and the expected output format, and do not assume the subagent can see the main session's context. Write the task in the user's language, because the report comes back in the language of the task.",
-        "Pick the profile by role: explore for read-only reconnaissance, reviewer for code review, worker when code must be written, hacker to look for problems in code that is said to be finished; call action=status without a runId to list the available profiles, including any the user added.",
-        "When you dispatch hacker, give it only the requirement and where the code is; do not tell it you think the code is right, because that biases it. It has no browser or other MCP tools, so whatever its report says it could not run, such as clicking through a page or launching an app, is yours to run.",
-        "When you are not in a hurry for the result, or want to keep working meanwhile, dispatch with background:true; the subagent reports back by itself when it finishes, so there is no need to poll, and action=status shows progress when you want it.",
+        "Use action=status without a runId to refresh after settings change. Background runs report back automatically without polling.",
         "A finished subagent can continue in the same session with action=resume, which saves context compared with dispatching a new one.",
-        "When several subagents write to the same repository in parallel, always use worktree:true (on by default for the worker profile) so each works on its own git worktree branch and they do not overwrite each other; the changes stay in the worktree for you to review and merge.",
-        customProfileCatalog,
+        "When several subagents write to the same repository in parallel, always use worktree:true so they do not overwrite each other. Review and merge their changes.",
       ].filter(Boolean).join(" "),
       parameters: SubagentParams,
 

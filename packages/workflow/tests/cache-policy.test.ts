@@ -66,6 +66,9 @@ test("caller mixed TTL, scope and automatic cache controls are preserved byte fo
     const result = planCache(input, "account", 3_600_000, "conversation")!;
     assert.equal(JSON.stringify(result.payload), JSON.stringify(input), "planning must not alter caller-owned cache pricing or scope");
     assert.equal(result.preservedPolicy, true);
+    const messages = result.payload.messages as typeof input.messages;
+    messages[0].content[0].text = "changed after planning";
+    assert.equal(input.messages[0].content[0].text, "first question", "nested blocks remain isolated from provider changes");
   }
   assert.equal(planCache(mixed, "account", 3_600_000, "conversation")!.ttl, 300_000);
 });

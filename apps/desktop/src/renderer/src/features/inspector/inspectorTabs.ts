@@ -52,7 +52,7 @@ export function visibleBrowserTabs(state: BrowserStateSnapshot): BrowserStateSna
  */
 export function browserPaneTabs(state: BrowserStateSnapshot): BrowserPaneTab[] {
   const tabs = visibleBrowserTabs(state);
-  if (tabs.length === 0) return [{ id: BROWSER_PLACEHOLDER_TAB_ID, label: "浏览器", loading: true, foreign: false, agent: false }];
+  if (tabs.length === 0) return [{ id: BROWSER_PLACEHOLDER_TAB_ID, label: "浏览器", loading: false, foreign: false, agent: false }];
   return tabs.map((tab) => ({
     id: browserPaneTabId(tab.id),
     label: tab.title,

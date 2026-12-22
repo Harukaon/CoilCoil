@@ -255,6 +255,9 @@ test("a result available before await returns directly without a duplicate wake-
   assert.equal(result.terminate, false);
   assert.equal(result.details.waiting, false);
   assert.match(result.details.monitors[0].lastEvent.output, /ALREADY_DONE/);
+  assert.equal(result.content[0].text.split("ALREADY_DONE").length - 1, 1, "the agent reads the completed output only once");
+  assert.equal(JSON.parse(result.content[0].text).command, undefined);
+  assert.match(result.details.command, /ALREADY_DONE/, "the UI keeps the full shell details");
   await h.emit("agent_settled", { aborted: false });
   await sleep(300);
   assert.equal(h.messages.length, 0);
@@ -277,6 +280,8 @@ for (const waitingElsewhere of [false, true]) {
     assert.equal(result.details.waiting, false);
     assert.match(result.details.monitors[0].lastEvent.output, /READY_BEFORE_REGISTRATION/);
     assert.match(result.details.events[0].output, /READY_BEFORE_REGISTRATION/);
+    assert.match(result.details.instruction, /already available/);
+    assert.equal(result.content[0].text.split("READY_BEFORE_REGISTRATION").length - 1, 1);
     assert.equal(waitTransitions().length, previous, "ready registration must not alter another monitor's waiting state");
     assert.equal(waitTransitions().at(-1)?.value.waiting ?? false, waitingElsewhere);
     await h.emit("agent_settled", { aborted: false });
@@ -293,6 +298,33 @@ test("failed monitor registration preserves the terminal's automatic exit notifi
   await until(() => h.messages.length > 0, "failed monitor setup must leave the previous exit subscription alive");
   assert.equal(h.messages.length, 1);
   assert.match(h.messages[0]!.message.content, /EXIT_STILL_NOTIFIES/);
+});
+
+test("match sees unread readiness before registration and repeated exit subscriptions reuse one listener", unix, async (t) => {
+  const h = await harness(t);
+  await h.emit("agent_start");
+  const service = await h.run("bash", { command: "sleep 0.1; printf 'SERVICE_READY\\n'; sleep 10", is_background: true });
+  const id = service.details.id;
+  await until(async () => {
+    try { return (await readFile(service.details.output_location, "utf8")).includes("SERVICE_READY"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+  }, "the service is ready before the agent can attach its monitor");
+  const ready = await h.run("monitor", { terminalId: id, event: "match", waitFor: "SERVICE_READY" });
+  await until(() => h.diagnostics.some((d) => d.event === "event_ready" && d.data.monitorId === ready.details.monitor_id),
+    "registration picked up the unread literal without waiting for process exit");
+  const result = await h.run("monitor", { action: "wait", id: ready.details.monitor_id });
+  assert.equal(result.terminate, false);
+  assert.equal(result.details.events[0].mode, "match");
+  assert.equal(result.content[0].text.split('"output"').length - 1, 1);
+  const first = await h.run("monitor", { terminalId: id });
+  const again = await h.run("monitor", { terminalId: id, event: "exit" });
+  assert.equal(again.details.monitor_id, first.details.monitor_id);
+  await assert.rejects(h.run("monitor", { terminalId: id, event: "match", waitFor: "OTHER" }), /already has exit monitor/);
+  const awaited = await h.run("terminal", { action: "await", id });
+  assert.equal(awaited.details.monitor_id, first.details.monitor_id);
+  assert.equal(awaited.terminate, true);
+  const all = (await h.run("monitor", { action: "list" })).details.monitors;
+  assert.equal(all.filter((item: { status: string }) => item.status === "watching").length, 1);
 });
 
 test("a ready monitor result includes all held incremental events without a duplicate wake-up", unix, async (t) => {
@@ -370,6 +402,8 @@ test("replacing a subscription acknowledges only the old result and retains the 
   });
   const old = monitorTerminal(session, { mode: "exit" });
   const replacement = monitorTerminal(session, { mode: "exit" });
+  const stale = waitForMonitors([old.id]);
+  assert.equal(stale.details.events, undefined, "a late wait on the old subscription cannot take the new event");
   const result = waitForMonitors([replacement.id]);
   const details = result.details as { waiting: boolean; events: Array<{ monitorId: string }> };
   assert.equal(details.waiting, false);

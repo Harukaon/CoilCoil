@@ -19,6 +19,7 @@ import {
   type ResponseMetrics,
   type ContextClearingRecord,
   type RuntimeSummaryEvent,
+  type SessionRole,
   type SkillConfigurationSnapshot,
   type SteeringMessage,
   type SubagentActivity,
@@ -44,6 +45,7 @@ import {
   stringArray
 } from "./runtime-utils.js";
 import { ToolRunIds } from "./tool-run-ids.js";
+import type { WorkspaceChiefHost } from "./runtime-chief-rpc.js";
 
 export interface CoilCoilRuntimeOptions {
   agentDir: string;
@@ -60,6 +62,10 @@ export interface CoilCoilRuntimeOptions {
    * Extra Pi extensions for this runtime only, on top of the bundled workflow.
    */
   additionalExtensionPaths?: string[];
+  /** Workspace-scoped coordinator host backing Workspace Chief sessions. */
+  workspaceChiefHost?: WorkspaceChiefHost;
+  /** Stable runtime identifier used to bind & clean up Chief session watches. */
+  workspaceChiefWatcherId?: string;
   onEvent?: EventSink;
 }
 
@@ -69,6 +75,7 @@ export interface ActiveSession {
    * Pi 那边只会说「被取消了」；界面提示用这里的真实原因。
    */
   compactionFailure?: { message: string; at: number };
+  role?: SessionRole;
   cwd: string;
   session: AgentSession;
   unsubscribe: () => void;
@@ -141,6 +148,8 @@ export interface ActiveSession {
   agentAbortInFlight?: Promise<void>;
   /** A stop that arrived before the run existed; it lands when the run starts. */
   abortOnStart?: boolean;
+  /** Latest error message if the last prompt failed before producing an assistant reply. */
+  lastPromptError?: string;
   /** Model selected while a turn was already running; applied before the next prompt. */
   pendingModel?: PendingSessionModel;
   eventBus: EventBusController;

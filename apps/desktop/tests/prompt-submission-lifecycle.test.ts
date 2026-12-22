@@ -58,6 +58,29 @@ test("首条消息创建会话期间切走，迟到创建结果只更新后台�
   assert.equal(h.calls[1].command.type, "prompt");
 });
 
+test("首发将已配置的草稿运行时和 Fast 一起交给新会话", async () => {
+  const h = harness();
+  h.state.draftRuntimeId = "runtime-A";
+  h.state.draftFast = true;
+  h.created.resolve(snapshot("A"));
+  h.sent.resolve(undefined);
+  await h.submit(undefined);
+  assert.deepEqual(h.calls[0].command, {
+    type: "create_session", cwd: "/project", model: undefined, agentMode: "standard", draftRuntimeId: "runtime-A", fast: true,
+  });
+  assert.equal(h.calls[1].runtimeId, "runtime-A");
+});
+
+test("草稿未就绪或被释放时不得绕过已选配置发送", async () => {
+  const h = harness();
+  h.state.draftRuntimeBusy = true;
+  await h.submit(undefined);
+  h.state.draftRuntimeBusy = false;
+  h.state.draftRuntimeError = "草稿已失效";
+  await h.submit(undefined);
+  assert.deepEqual(h.calls, []);
+});
+
 test("未缓存的会话仍在加载时，发送按钮不会把新消息送给上一会话", async () => {
   const h = harness();
   h.state.loading = true;

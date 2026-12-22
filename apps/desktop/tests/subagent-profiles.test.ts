@@ -15,7 +15,7 @@ import {
   subagentModelOptions,
   subagentToolBlurb,
   type SubagentDraft,
-} from "../src/renderer/src/features/runtime/subagentProfiles.ts";
+} from "../src/renderer/src/features/subagents/subagentProfiles.ts";
 
 const OFFERED = ["read", "bash", "terminal", "edit", "write", "grep", "ls", "mcp"];
 

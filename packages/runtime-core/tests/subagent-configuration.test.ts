@@ -3,6 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createEventBus, type EventBus } from "@earendil-works/pi-coding-agent";
+import {
+  SUBAGENT_VISIBILITY_REQUEST,
+  subagentSettingsChanged,
+  type SubagentVisibilityRequest,
+} from "@coilcoil/workflow/extensions/subagents/configuration.js";
 import type {
   SubagentConfiguration,
   SubagentConfigurationInput,
@@ -13,10 +19,46 @@ import { CoilCoilRuntime } from "../src/index.js";
 interface SubagentConfigurationRuntime {
   agentDir: string;
   workflowDir: string;
+  installSubagentVisibility(eventBus: EventBus): void;
   getSubagentConfiguration(): Promise<SubagentConfiguration>;
   saveSubagentConfiguration(input: SubagentConfigurationInput): Promise<SubagentConfiguration>;
   listSubagentProfiles(cwd?: string): Promise<SubagentProfilesSnapshot>;
 }
+
+test("subagent visibility follows the runtime picker for disabled and restricted providers", (context) => {
+  const agentDir = tempDirectory(context, "visibility");
+  const runtime = runtimeIn(agentDir);
+  const bus = createEventBus();
+  runtime.installSubagentVisibility(bus);
+  const models = join(agentDir, "models.json");
+  writeFileSync(models, JSON.stringify({ providers: {
+    disabled: { disabled: true }, restricted: { models: [{ id: "one" }] },
+  } }));
+  const request: SubagentVisibilityRequest = {};
+  bus.emit(SUBAGENT_VISIBILITY_REQUEST, request);
+  assert.equal(request.visible?.("disabled", "one"), false);
+  assert.equal(request.visible?.("restricted", "two"), false);
+  assert.equal(request.visible?.("restricted", "one"), true);
+  assert.equal(request.visible?.("other", "two"), true);
+  writeFileSync(models, "{invalid");
+  const invalid: SubagentVisibilityRequest = {};
+  bus.emit(SUBAGENT_VISIBILITY_REQUEST, invalid);
+  assert.ok(invalid.error);
+  assert.equal(invalid.visible, undefined);
+});
+
+test("subagent settings writes invalidate the owning agent directory only after a successful save", async (context) => {
+  const agentDir = tempDirectory(context, "settings-notification");
+  const runtime = runtimeIn(agentDir);
+  const messages: unknown[] = [];
+  const receive = (message: unknown) => { messages.push(message); };
+  subagentSettingsChanged.subscribe(receive);
+  context.after(() => { subagentSettingsChanged.unsubscribe(receive); });
+  await assert.rejects(runtime.saveSubagentConfiguration({ models: 1 } as never));
+  assert.deepEqual(messages, []);
+  await runtime.saveSubagentConfiguration({ models: { worker: "active/code" } });
+  assert.deepEqual(messages, [{ agentDir }]);
+});
 
 const WORKFLOW_DIR = join(import.meta.dirname, "..", "..", "workflow");
 

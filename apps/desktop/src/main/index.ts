@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, protocol, screen, session, shell } from "electron";
 import { createRequire } from "node:module";
 import type { DiagnosticLogBatch } from "@coilcoil/runtime-protocol";
 import type {
@@ -46,12 +46,14 @@ import { BrowserWorkspacePartitions } from "./browser-workspace-partitions";
 import { proxyEnvironment, refreshProxyEnvironment } from "./system-proxy";
 import { browserDataStats, clearBrowserData, importBrowserCookies, listImportableProfiles, savedLogins } from "./browser-import";
 import { saveProjectFile } from "./file-edit";
-import { closeAllFilePreviews, closeFilePreview, openFilePreview, windowPreviewOwner, PREVIEW_UPDATED_CHANNEL, type PreviewOwner } from "./file-preview";
+import { closeAllFilePreviews, closeFilePreview, closeOwnerFilePreviews, openFilePreview, previewVideoRequest, windowPreviewOwner, PREVIEW_UPDATED_CHANNEL, type PreviewOwner } from "./file-preview";
+import { VIDEO_SCHEME, videoResponse } from "./video-preview";
 import { installHostNavigationGuard } from "./host-navigation";
 import { currentPlatform, trashLabel } from "../shared/platform-labels";
 import { applicationMenuTemplate, windowBackgroundColor, windowChromeOptions } from "./window-chrome";
 import { writeStoredWindowOpacity } from "./window-opacity";
 import { migrateLegacyUserData } from "./data-migration";
+import { ProcessHealthMonitor } from "./process-health";
 import {
   DIAGNOSTIC_LEVEL_ENV,
   DIAGNOSTIC_LOG_DIRECTORY,
@@ -64,6 +66,7 @@ import { TerminalRuntimeManager } from "./terminal-runtime";
 import { ClaudeCodeRuntimeManager } from "./claude-code-runtime";
 import { dispatchClaudeCode, registerClaudeCodeIPC } from "./claude-code-ipc";
 import { CLAUDE_CODE_CHANNELS } from "../shared/claude-code";
+import { registerSshFilesIPC } from "./ssh-files-ipc";
 import { UsageStatisticsService } from "./usage-statistics";
 import { dispatchUsageStatistics, registerUsageStatisticsIPC, USAGE_STATISTICS_CHANNELS } from "./usage-statistics-ipc";
 import { RemoteAccessController } from "./remote/remote-access";
@@ -203,6 +206,7 @@ const terminalRuntimes = new Map<number, TerminalRuntimeManager>();
 let primaryBrowserRuntime: BrowserRuntimeManager | undefined;
 let primaryTerminalRuntime: TerminalRuntimeManager | undefined;
 let claudeCodeRuntime: ClaudeCodeRuntimeManager | undefined;
+let sshFiles: ReturnType<typeof registerSshFilesIPC> | undefined;
 
 function nativeClaudeCode(): ClaudeCodeRuntimeManager {
   return claudeCodeRuntime ??= new ClaudeCodeRuntimeManager({
@@ -462,7 +466,7 @@ class RuntimeHost {
     child.on("message", (raw: RuntimeWireMessage) => this.handleMessage(raw));
     child.once("exit", (code, signal) => {
       this.child = undefined;
-      const reason = `CoilCoil runtime exited${code === null ? "" : ` with code ${code}`}${signal ? ` (${signal})` : ""}.`;
+      const reason = `Spark Agent runtime exited${code === null ? "" : ` with code ${code}`}${signal ? ` (${signal})` : ""}.`;
       const unexpected = !isQuitting;
       diagnosticLog().log(unexpected ? "error" : "info", "runtime-host", "runtime_exited", {
         code,
@@ -499,7 +503,7 @@ class RuntimeHost {
   request<T>(command: RuntimeCommand, runtimeId?: string): Promise<T> {
     this.start();
     const child = this.child;
-    if (!child?.connected) return Promise.reject(new Error("CoilCoil 运行时不可用。"));
+    if (!child?.connected) return Promise.reject(new Error("Spark Agent 运行时不可用。"));
     const id = randomUUID();
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
@@ -521,7 +525,7 @@ class RuntimeHost {
     child.removeAllListeners("exit");
     if (child.connected) child.disconnect();
     child.kill("SIGTERM");
-    for (const request of this.pending.values()) request.reject(new Error("CoilCoil 正在关闭。"));
+    for (const request of this.pending.values()) request.reject(new Error("Spark Agent 正在关闭。"));
     this.pending.clear();
   }
 }
@@ -605,19 +609,15 @@ async function classifyPaths(paths: string[]): Promise<Record<string, PathKind>>
   return Object.fromEntries(entries);
 }
 
-/**
- * 手机远程端在这台机器上没有自己的 WebContents，所以它开的预览把更新广播回去。
- *
- * id 用一个负数：WebContents 的 id 都是正的，这样「谁开的预览谁才能关」这条判断
- * 对远程和桌面是同一套，不会互相认错。
- */
-const remotePreviewOwner: PreviewOwner = {
-  id: -1,
-  alive: () => Boolean(remoteAccess),
-  send: (document) => remoteAccess?.broadcast(PREVIEW_UPDATED_CHANNEL, document),
-  // 远程这份没有窗口可以销毁，退订也就无事可做。
-  onGone: () => () => undefined,
-};
+function remotePreviewOwner(id: string): PreviewOwner {
+  return {
+    id,
+    alive: () => Boolean(remoteAccess?.hasClient(id)),
+    send: (document) => remoteAccess?.broadcast(PREVIEW_UPDATED_CHANNEL, document, id),
+    // Remote connections are released together by onClientDisconnected.
+    onGone: () => () => undefined,
+  };
+}
 
 function remoteController(): RemoteAccessController {
   if (remoteAccess) return remoteAccess;
@@ -628,6 +628,7 @@ function remoteController(): RemoteAccessController {
     rendererUrl: process.env.ELECTRON_RENDERER_URL,
     rendererDir: join(__dirname, "../renderer"),
     onClientDisconnected: (ownerId) => {
+      closeOwnerFilePreviews(ownerId);
       if (!isQuitting) void claudeCodeRuntime?.deactivate(ownerId)
         .catch((error) => diagnosticLog().error("claude-code", "remote_detach_failed", error));
     },
@@ -702,10 +703,8 @@ function remoteController(): RemoteAccessController {
       // 要——同一份文件，桌面和手机看到的是同一份清单。
       if (channel === MOUNTED_PROJECTS_CHANNEL) return mountedProjects();
       if (channel === MOUNTED_PROJECTS_SET_CHANNEL) return saveMountedProjects(args[0]);
-      // 文件预览：内容是这台机器读出来直接放进返回值里的，手机拿到的和桌面拿到的
-      // 是同一份文档，所以图片、PDF、Markdown 在手机上照样看得到。
-      if (channel === PREVIEW_OPEN_CHANNEL) return openFilePreview(remotePreviewOwner, args[0] as OpenFilePreviewInput, safePreviewPath);
-      if (channel === PREVIEW_CLOSE_CHANNEL) return closeFilePreview(remotePreviewOwner.id, args[0] as string);
+      if (channel === PREVIEW_OPEN_CHANNEL) return openFilePreview(remotePreviewOwner(ownerId), args[0] as OpenFilePreviewInput, safePreviewPath);
+      if (channel === PREVIEW_CLOSE_CHANNEL) return closeFilePreview(ownerId, args[0] as string);
       if (channel === PROJECT_FILE_SAVE_CHANNEL) return saveProjectFile(args[0] as SaveProjectFileInput, safeProjectPath);
       if (channel === PROJECT_FILE_ACTION_CHANNEL) return performProjectFileAction(undefined, args[0] as ProjectFileActionInput);
       // The phone drives the same browser the agent drives — the one belonging
@@ -713,7 +712,7 @@ function remoteController(): RemoteAccessController {
       // no way to host anyway.
       if (channel.startsWith("browser:")) {
         const browser = primaryBrowserRuntime;
-        if (!browser) throw new Error("内置浏览器尚未就绪，请先在 Mac 上打开 CoilCoil 窗口。");
+        if (!browser) throw new Error("内置浏览器尚未就绪，请先在 Mac 上打开 Spark Agent 窗口。");
         switch (channel) {
           // 网页版/手机看哪个会话是它自己的事，不能把桌面窗口也带过去。
           case BROWSER_SET_SCOPE_CHANNEL: return browser.watchRemoteScope(args[0] as string, args[1] as string | undefined);
@@ -838,6 +837,7 @@ function popupGuestContextMenu(guest: Electron.WebContents, window: BrowserWindo
 
 let primaryWindow: BrowserWindow | undefined;
 let disposeBubble: (() => void) | undefined;
+let processHealthMonitor: ProcessHealthMonitor | undefined;
 
 async function createWindow(): Promise<void> {
   const platform = currentPlatform(process.platform);
@@ -855,7 +855,7 @@ async function createWindow(): Promise<void> {
     minHeight: 500,
     show: false,
     backgroundColor: windowBackgroundColor(WINDOW_BACKGROUND[nativeTheme.shouldUseDarkColors ? "dark" : "light"], platform),
-    title: "CoilCoil",
+    title: "Spark Agent",
     ...(platform !== "darwin" && !initialIcon.isEmpty() ? { icon: initialIcon } : {}),
     ...windowChromeOptions(platform),
     webPreferences: {
@@ -895,9 +895,11 @@ async function createWindow(): Promise<void> {
   // 窗口里的独立 WebContents，焦点落进去时 Renderer 自己的 window 会收到 blur，
   // 照那个信号停就会在用户正浏览网页时把界面上的动画停掉。BrowserWindow 的
   // focus/blur 只在整个窗口失去焦点时才触发，正是我们要的那个语义。
+  // 普通 focus/blur/move 事件高频刷屏（曾占主日志 67%），降至 debug 级别，
+  // 仅在开启 COILCOIL_LOG_LEVEL=debug 时记录，异常拖动仍走 warn/error。
   const publishFocus = (focused: boolean) => (): void => {
     if (mainWindow.isDestroyed()) return;
-    diagnosticLog().info("window-drag", focused ? "window_focus" : "window_blur", {
+    diagnosticLog().debug("window-drag", focused ? "window_focus" : "window_blur", {
       focused,
       bounds: mainWindow.getBounds(),
       minimized: mainWindow.isMinimized(),
@@ -909,18 +911,15 @@ async function createWindow(): Promise<void> {
   mainWindow.on("focus", publishFocus(true));
   mainWindow.on("blur", publishFocus(false));
 
-  // A renderer can only tell us about presses that escape the native drag
-  // region. These main-process events are the other half of the record: if a
-  // user reports a failed drag but there is no renderer press, we can now see
-  // whether the native window ever entered a move sequence. Throttle the live
-  // `move` stream so a long drag does not drown out the useful state changes.
+  // Only emit window move diagnostics at debug level so normal dragging does
+  // not drown out performance and error logs.
   let lastWindowMoveLogAt = 0;
   const logWindowMove = (event: "move" | "moved"): void => {
     const now = Date.now();
-    if (event === "move" && now - lastWindowMoveLogAt < 250) return;
+    if (event === "move" && now - lastWindowMoveLogAt < 500) return;
     lastWindowMoveLogAt = now;
     if (mainWindow.isDestroyed()) return;
-    diagnosticLog().info("window-drag", `window_${event}`, {
+    diagnosticLog().debug("window-drag", `window_${event}`, {
       bounds: mainWindow.getBounds(),
       focused: mainWindow.isFocused(),
       minimized: mainWindow.isMinimized(),
@@ -1127,9 +1126,15 @@ function scheduleUpdateChecks(): void {
   repeat.unref?.();
 }
 
+protocol.registerSchemesAsPrivileged([{ scheme: VIDEO_SCHEME, privileges: { standard: true, secure: true, stream: true } }]);
+
 app.whenReady().then(async () => {
+  protocol.handle(VIDEO_SCHEME, async (request) => videoResponse(await previewVideoRequest(
+    "desktop", request.url, request.method, request.headers.get("range") ?? undefined, request.signal,
+  )));
   const log = diagnosticLog();
   registerClaudeCodeIPC(nativeClaudeCode);
+  sshFiles = registerSshFilesIPC();
   registerUsageStatisticsIPC(globalUsageStatistics);
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(currentPlatform(process.platform))));
   // Not fatal on purpose: taking the whole app down over one broken operation
@@ -1399,6 +1404,18 @@ app.whenReady().then(async () => {
   // A VPN that comes up after launch should be picked up without a relaunch;
   // the value is read again every time the runtime child is spawned.
   setInterval(() => { void refreshProxyEnvironment(noteProxy); }, 45_000).unref();
+  processHealthMonitor = new ProcessHealthMonitor({
+    sample: () => app.getAppMetrics().map((metric) => ({
+      pid: metric.pid,
+      type: metric.type,
+      name: metric.name,
+      cpuPercent: metric.cpu.percentCPUUsage,
+      memoryKB: metric.memory.workingSetSize,
+    })),
+    browserTabs: () => [...browserRuntimes.values()].flatMap((browser) => browser.healthTabInfo()),
+    log: (level, event, data) => diagnosticLog().log(level, "health", event, data),
+  });
+  processHealthMonitor.start();
   runtime.start();
   void remoteController().start();
   app.on("activate", () => {
@@ -1418,11 +1435,14 @@ app.on("before-quit", (event) => {
   if (isQuitting) return;
   event.preventDefault();
   isQuitting = true;
+  processHealthMonitor?.stop();
+  processHealthMonitor = undefined;
   closeAllFilePreviews();
   const browserShutdowns = [...browserRuntimes.values()].map((browser) => browser.dispose()
     .catch((error) => diagnosticLog().error("browser", "shutdown_failed", error)));
   const claudeShutdown = Promise.resolve(claudeCodeRuntime?.dispose())
     .catch((error) => diagnosticLog().error("claude-code", "shutdown_failed", error));
+  sshFiles?.dispose();
   for (const terminal of terminalRuntimes.values()) terminal.dispose();
   browserRuntimes.clear();
   terminalRuntimes.clear();

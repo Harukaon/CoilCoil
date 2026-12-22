@@ -1,4 +1,5 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import { CLEANED_HEADER } from "@coilcoil/workflow/extensions/compaction/text.js";
 import type {
   RuntimeInspectionSnapshot,
   RuntimeSummaryEvent,
@@ -39,20 +40,25 @@ function projectFiles(details: unknown): Pick<RuntimeSummaryEvent, "readFiles" |
   };
 }
 
-/**
- * The first entry the compaction kept that the transcript actually draws.
- *
- * Pi's `firstKeptEntryId` is the first *entry* it kept, and that is routinely a
- * metadata entry — response metrics, a tool-purpose audit — which the chat never
- * renders. The renderer looks the id up among its messages, finds nothing, and
- * falls back to placing the rule by timestamp, i.e. at the end of the
- * conversation. The rule then sits below the fifty thousand tokens that were
- * kept verbatim while saying everything above it had been folded into a summary,
- * which is the opposite of what happened.
- *
- * Resolving it here rather than in the renderer because only this side has the
- * branch: the chat holds messages, not entries.
- */
+function cleanupCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function projectCompaction(details: unknown, summary: string): Partial<RuntimeSummaryEvent> {
+  const data = isRecord(details) && isRecord(details.coilcoil) ? details.coilcoil : {};
+  const layer = data.layer === 1 || data.layer === 2 ? data.layer : summary?.startsWith(CLEANED_HEADER) ? 1 : undefined;
+  return {
+    ...(layer ? { layer } : {}),
+    // A cleaned transcript can be hundreds of kilobytes. It belongs in the session, not every snapshot.
+    ...(layer === 1 ? {} : { summary }),
+    ...(typeof data.estimatedAfter === "number" && Number.isFinite(data.estimatedAfter) && data.estimatedAfter >= 0
+      ? { estimatedTokensAfter: data.estimatedAfter } : {}),
+    ...(cleanupCount(data.consecutiveCleanups) ? { consecutiveCleanups: data.consecutiveCleanups } : {}),
+    ...(cleanupCount(data.maxConsecutiveCleanups) ? { maxConsecutiveCleanups: data.maxConsecutiveCleanups } : {}),
+  };
+}
+
+/** The retained context may start at metadata, well before the compaction event. */
 function firstKeptMessageId(
   branch: ReturnType<SessionManager["getBranch"]> | undefined,
   firstKeptEntryId: string | undefined,
@@ -66,21 +72,39 @@ function firstKeptMessageId(
   return undefined;
 }
 
+/** Tool results update the cards of their originating assistant entry. In
+ * particular, parallel results may arrive in a different order from the calls. */
+export function previousTranscriptEntryId(
+  branch: ReturnType<SessionManager["getBranch"]>,
+  end = branch.length,
+): string | undefined {
+  for (let index = end - 1; index >= 0; index--) {
+    const entry = branch[index];
+    if (entry.type === "custom_message" && entry.display !== false) return entry.id;
+    if (entry.type === "message" && (entry.message?.role === "user" || entry.message?.role === "assistant")) return entry.id;
+  }
+  return undefined;
+}
+
 export function summaryEventFromEntry(
   entry: ReturnType<SessionManager["getEntries"]>[number],
   activeIds: ReadonlySet<string>,
   branch?: ReturnType<SessionManager["getBranch"]>,
 ): RuntimeSummaryEvent | undefined {
   if (entry.type === "compaction") {
+    const previousEntryId = branch && activeIds.has(entry.id)
+      ? previousTranscriptEntryId(branch, branch.findIndex((item) => item.id === entry.id))
+      : undefined;
     return {
       id: entry.id,
       kind: "compaction",
       status: "succeeded",
       timestamp: Date.parse(entry.timestamp),
       active: activeIds.has(entry.id),
-      summary: entry.summary,
+      ...projectCompaction(entry.details, entry.summary),
       tokensBefore: entry.tokensBefore,
       firstKeptEntryId: firstKeptMessageId(branch, entry.firstKeptEntryId),
+      ...(previousEntryId ? { previousEntryId } : {}),
       usage: projectUsage(entry.usage),
       ...projectFiles(entry.details),
     };
@@ -114,11 +138,20 @@ export function buildRuntimeInspection(
 
   if (liveSummary) {
     const index = projected.findIndex((event) => event.id === liveSummary.id);
-    const next = {
+    const next: RuntimeSummaryEvent = {
       ...(index >= 0 ? projected[index] : {}),
       ...liveSummary,
       active: index >= 0 ? activeIds.has(liveSummary.id) : liveSummary.active,
-    } satisfies RuntimeSummaryEvent;
+    };
+    // Pi also sends the raw text and its own chars/4 estimate on compaction_end.
+    // Keep the same projection and estimate while live and after reopening the session.
+    if (next.kind === "compaction") {
+      if (projected[index]?.estimatedTokensAfter !== undefined) next.estimatedTokensAfter = projected[index].estimatedTokensAfter;
+      if (next.layer === 1 || (next.layer === undefined && next.summary?.startsWith(CLEANED_HEADER))) {
+        next.layer = 1;
+        delete next.summary;
+      }
+    }
     if (index >= 0) projected[index] = next;
     else projected.push(next);
   }

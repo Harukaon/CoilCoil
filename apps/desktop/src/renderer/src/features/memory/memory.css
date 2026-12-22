@@ -29,6 +29,8 @@
 .memory-jottings-list { display: flex; flex-direction: column; gap: 8px; padding: 18px 26px; overflow: auto; }
 .memory-jottings-list > button { display: flex; justify-content: space-between; gap: 16px; padding: 12px; border: 1px solid hsl(var(--th) var(--ts) var(--l-884)); border-radius: var(--radius-lg); background: hsl(var(--th) var(--ts) var(--l-1000)); text-align: left; cursor: pointer; }
 .memory-jottings-list > button[aria-pressed="true"] { border-color: var(--c-green-muted); }
+.memory-jottings-list strong { min-width: 0; overflow-wrap: anywhere; }
+.memory-jottings-list small { flex: 0 0 auto; align-self: center; }
 .memory-jottings-list small, .memory-jottings-list > p { color: hsl(var(--th) var(--ts) var(--l-563)); font-size: 11px; }
 .memory-control-group > label { display: inline-flex; align-items: center; gap: 6px; color: hsl(var(--th) var(--ts) var(--l-431)); font-size: 11px; white-space: nowrap; cursor: pointer; }
 /* 勾选态用中性主色，不用状态绿：绿在这套界面里只表示「运行中/新增」这类状态。 */

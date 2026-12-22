@@ -1,3 +1,4 @@
+import { MCP_STATELESS_PROTOCOL } from "@coilcoil/runtime-protocol";
 import type {
   FetchProviderModelsInput,
   FetchProviderModelsResult,
@@ -232,6 +233,7 @@ function serverFromParams(params: Record<string, unknown> | undefined): McpServe
     name: typeof raw.name === "string" ? raw.name : "",
     scope,
     transport,
+    protocol: raw.protocol === MCP_STATELESS_PROTOCOL ? raw.protocol : undefined,
     command: typeof raw.command === "string" ? raw.command : undefined,
     args: stringList(raw.args),
     env: stringRecord(raw.env),

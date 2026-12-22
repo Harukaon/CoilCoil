@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import type { UsageDailyStats, UsageGroupStats, UsageRequest, UsageScanRoot, UsageScanWarning, UsageSource, UsageStatisticsQuery, UsageStatisticsResult, UsageSummary } from "../shared/usage-statistics";
 import { chooseUsageSnapshot, initialUsageParserState, normalizeIndexedUsage, parseUsageRecord, usageLocalDate, usageObject, validUsageRequest, type IndexedUsageRequest, type UsageParserState } from "./usage-statistics-parser";
+import { consumeLines, fingerprint } from "./usage-log-lines";
 import { estimateUsageCost } from "./usage-pricing";
 import { scanExternalUsageSources } from "./usage-external-sources";
 import { claudeUsageRunMatches, readClaudeUsageRunWindows, type ClaudeUsageRunWindow } from "./usage-claude-accounting";
@@ -29,7 +30,6 @@ interface FileCache {
   records: Map<string, IndexedUsageRequest>;
   issues?: string[];
 }
-const MAX_LINE = 8 * 1024 * 1024;
 const SOURCES = new Set<UsageSource>(["coil", "pi", "claude-code", "codex", "gemini", "opencode"]);
 const LOCAL_SOURCES = new Set(["coil", "pi", "claude-code", "auto"]);
 const IGNORED = new Set(["node_modules", ".git", "Cache", "Code Cache", "GPUCache", "Partitions", "Service Worker", "usage-statistics"]);
@@ -68,34 +68,6 @@ function grouped(records: UsageRequest[], key: (record: UsageRequest) => string)
   const groups = new Map<string, UsageRequest[]>();
   for (const record of records) { const name = key(record); const group = groups.get(name) ?? []; group.push(record); groups.set(name, group); }
   return [...groups].map(([name, entries]) => ({ name, ...summarize(entries) })).sort((left, right) => right.totalTokens - left.totalTokens || left.name.localeCompare(right.name));
-}
-
-/** Stream records with a hard line bound, even for a corrupt transcript without a newline. */
-async function consumeLines(path: string, start: number, end: number | undefined, pending: Buffer, dropping: boolean,
-  onLine: (line: Buffer) => void, onLong: () => void, signal: AbortSignal): Promise<{ pending: Buffer; dropping: boolean }> {
-  if (end !== undefined && end < start) return { pending, dropping };
-  for await (const chunk of createReadStream(path, { start, ...(end !== undefined ? { end } : {}), highWaterMark: 128 * 1024 }) as AsyncIterable<Buffer>) {
-    if (signal.aborted) break;
-    let offset = 0;
-    while (offset < chunk.length) {
-      const newline = chunk.indexOf(10, offset), stop = newline < 0 ? chunk.length : newline;
-      if (!dropping) {
-        const segment = chunk.subarray(offset, stop);
-        if (pending.length + segment.length > MAX_LINE) { pending = Buffer.alloc(0); dropping = true; onLong(); }
-        else pending = pending.length ? Buffer.concat([pending, segment]) : Buffer.from(segment);
-      }
-      if (newline < 0) break;
-      if (!dropping) onLine(pending);
-      pending = Buffer.alloc(0); dropping = false; offset = newline + 1;
-    }
-  }
-  return { pending, dropping };
-}
-async function fingerprint(path: string, position: number, length: number): Promise<string> {
-  if (!length) return "";
-  const file = await open(path, "r");
-  try { const buffer = Buffer.alloc(length); const result = await file.read(buffer, 0, length, position); return createHash("sha256").update(buffer.subarray(0, result.bytesRead)).digest("hex"); }
-  finally { await file.close(); }
 }
 
 export class UsageStatisticsService {

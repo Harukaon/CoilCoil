@@ -209,13 +209,14 @@ export interface ModelProviderConfiguration {
   /** `models` exists in models.json and replaces Pi's catalog for this provider. */
   replaceModels: boolean;
   models: ModelProviderModelConfiguration[];
+  taskModels?: Array<{ id: string; name: string; type: "image" | "classifier"; input: Array<"text" | "image"> }>;
   modelOverrides?: Record<string, Omit<ModelProviderModelConfiguration, "id" | "api" | "baseUrl">>;
   source: "built-in" | "custom" | "override" | "subscription";
 }
 
 /** Editable provider input. `apiKey` is write-only and never returned. */
 export interface ModelProviderConfigurationInput {
-  provider: Omit<ModelProviderConfiguration, "apiKeyConfigured" | "authType" | "hasPrivateApiKeyReference" | "source" | "credential" | "subscriptionProvider">;
+  provider: Omit<ModelProviderConfiguration, "apiKeyConfigured" | "authType" | "hasPrivateApiKeyReference" | "source" | "credential" | "subscriptionProvider" | "taskModels">;
   credential?: {
     method: string;
     values: Record<string, string>;
@@ -284,10 +285,17 @@ export interface FetchProviderModelsInput {
   headers?: Record<string, string>;
   /** Use stored auth.json credentials for this provider when apiKey is omitted. */
   provider?: string;
+  catalog?: "llama.cpp";
+}
+
+export interface UpstreamProviderModel {
+  id: string;
+  name?: string;
+  llamaCpp?: { model: ModelProviderModelConfiguration; status: string };
 }
 
 export interface FetchProviderModelsResult {
-  models: Array<{ id: string; name?: string }>;
+  models: UpstreamProviderModel[];
 }
 
 export interface TestProviderConnectionInput {
@@ -325,11 +333,14 @@ export interface ModelProviderQuotaResult {
 }
 
 export type McpTransport = "stdio" | "http";
+export const MCP_STATELESS_PROTOCOL = "2026-07-28";
+export type McpProtocol = typeof MCP_STATELESS_PROTOCOL;
 
 export interface McpServerConfiguration {
   name: string;
   scope: "global" | "project";
   transport: McpTransport;
+  protocol?: McpProtocol;
   command?: string;
   args: string[];
   env: Record<string, string>;
@@ -443,6 +454,7 @@ export interface McpServerSnippet {
   /** Absent when the snippet was a bare server object with nothing to name it. */
   name?: string;
   transport: McpTransport;
+  protocol?: McpProtocol;
   command?: string;
   args: string[];
   env: Record<string, string>;
@@ -482,6 +494,7 @@ function snippetFromEntry(name: string | undefined, entry: Record<string, unknow
   return {
     ...(name ? { name } : {}),
     transport,
+    ...(entry.protocol === MCP_STATELESS_PROTOCOL ? { protocol: entry.protocol } : {}),
     ...(transport === "stdio" ? { command } : {}),
     args: transport === "stdio" ? args : [],
     env: transport === "stdio" ? stringRecordOrUndefined(entry.env) ?? {} : {},
@@ -583,6 +596,9 @@ export function validateMcpJsonText(text: string): McpJsonValidationResult {
     if (entry.auth !== undefined && entry.auth !== "oauth" && entry.auth !== "bearer" && entry.auth !== false) {
       return { ok: false, error: `mcpServers.${name}.auth 只能是 oauth、bearer 或 false。` };
     }
+    if (entry.protocol !== undefined && entry.protocol !== "auto" && entry.protocol !== MCP_STATELESS_PROTOCOL) {
+      return { ok: false, error: `mcpServers.${name}.protocol 只能是 auto 或 ${MCP_STATELESS_PROTOCOL}。` };
+    }
     if (entry.disabled !== undefined && typeof entry.disabled !== "boolean") {
       return { ok: false, error: `mcpServers.${name}.disabled 必须是布尔值。` };
     }
@@ -606,6 +622,9 @@ export function validateMcpJsonText(text: string): McpJsonValidationResult {
 
 export interface McpServerRuntimeStatus {
   name: string;
+  /** Session infrastructure has no corresponding editable server in settings. */
+  builtin?: boolean;
+  protocol?: McpProtocol;
   status: "connected" | "needs-auth" | "failed" | "cached" | "not connected" | "disabled";
   toolCount: number;
   resourceCount: number;
@@ -631,6 +650,20 @@ export interface McpRuntimeStatus {
   sessionDisabledCount: number;
   state?: "ready" | "initializing" | "unavailable";
   diagnostic?: string;
+}
+
+/** One pass over a fresh manager snapshot or a set of concurrently updated rows. */
+export function summarizeMcpServers(servers: McpServerRuntimeStatus[]): McpRuntimeStatus {
+  let totalTools = 0, totalResources = 0, connectedCount = 0, disabledCount = 0, sessionDisabledCount = 0;
+  for (const server of servers) {
+    if (server.disabled) disabledCount++;
+    if (server.sessionDisabled) sessionDisabledCount++;
+    if (server.disabled || server.sessionDisabled) continue;
+    totalTools += server.toolCount;
+    totalResources += server.resourceCount;
+    if (server.status === "connected") connectedCount++;
+  }
+  return { servers, totalTools, totalResources, connectedCount, disabledCount, sessionDisabledCount };
 }
 
 export interface McpActionResult {
@@ -682,9 +715,13 @@ export interface SkillConfigurationSnapshot {
   diagnostics: SkillDiagnostic[];
 }
 
+export type SessionRole = "chief";
+
 export interface SessionSummary {
   /** Absent for the built-in Coil engine. Native CLI histories keep their own format. */
   engine?: "claude-code";
+  /** Present when this session is the workspace's canonical coordinator ("工作区总管"). */
+  role?: SessionRole;
   id: string;
   path: string;
   cwd: string;
@@ -798,6 +835,8 @@ export interface QueuedPrompt {
   promptDocument?: PromptDocument;
   images?: PromptImage[];
   queuedAt: number;
+  /** The FIFO drain has claimed this entry and is waiting for Pi's user message. */
+  sending?: boolean;
   /** The user asked this one to interject and the steer has not landed yet. */
   promoting?: boolean;
 }
@@ -840,7 +879,7 @@ export interface ChatMessage {
   toolCallId?: string;
   isError?: boolean;
   /** `steering` is a message Pi has accepted for the running turn but has not delivered yet. */
-  status?: "queued" | "steering" | "running" | "succeeded" | "failed" | "aborted";
+  status?: "queued" | "sending" | "steering" | "running" | "succeeded" | "failed" | "aborted";
   /** 用户消息：之后 Agent 改过文件，编辑它重新发送时可以把那些文件退回那时的样子。 */
   checkpoint?: boolean;
 }
@@ -981,11 +1020,14 @@ export interface SubagentActivity {
 
 export interface ToolRun {
   id: string;
+  /** Session entry containing the assistant call, shared by parallel calls. */
+  entryId?: string;
   order: number;
   name: string;
   label: string;
   args: Record<string, unknown>;
   output: string;
+  images?: PromptImage[];
   status: "running" | "succeeded" | "failed";
   startedAt: number;
   endedAt?: number;
@@ -1101,10 +1143,16 @@ export interface RuntimeSummaryEvent {
   timestamp: number;
   active: boolean;
   reason?: "manual" | "threshold" | "overflow";
+  /** 1 retains a cleaned transcript, 2 replaces history with a model summary. */
+  layer?: 1 | 2;
+  consecutiveCleanups?: number;
+  maxConsecutiveCleanups?: number;
   summary?: string;
   tokensBefore?: number;
   estimatedTokensAfter?: number;
   firstKeptEntryId?: string;
+  /** Last transcript entry before this event on the active branch. */
+  previousEntryId?: string;
   fromId?: string;
   usage?: RuntimeSummaryUsage;
   readFiles?: string[];
@@ -1158,6 +1206,32 @@ export interface PromptCacheDiagnostics {
   }>;
 }
 
+export const SESSION_CACHE_MODES = ["off", "streaming", "idle"] as const;
+export const SESSION_NOTICE_KINDS = ["cacheMisses", "cacheWarming", "compactionCosts", "reasoningDrops"] as const;
+export type SessionCacheMode = typeof SESSION_CACHE_MODES[number];
+export type SessionNoticeKind = typeof SESSION_NOTICE_KINDS[number];
+
+export interface SessionCacheSettings {
+  mode: SessionCacheMode;
+  notices: Record<SessionNoticeKind, boolean>;
+  warming?: { state: "inactive" | "scheduled" | "refreshing"; nextWarmAt?: number; reason?: string };
+}
+
+export interface SessionCacheSettingsPatch {
+  mode?: SessionCacheMode;
+  notice?: { kind: SessionNoticeKind; enabled: boolean };
+}
+
+export interface SessionCacheNotice {
+  id: string;
+  kind: SessionNoticeKind;
+  at: number;
+  tokens?: number;
+  cost?: number;
+  reason?: string;
+  count?: number;
+}
+
 export interface RuntimeInspectionSnapshot {
   sessionRevision: number;
   activeLeafId?: string;
@@ -1178,6 +1252,8 @@ export interface RuntimeInspectionSnapshot {
   cache?: CacheUsageSummary;
   /** Provider-confirmed usage and prefix diagnostics, including auxiliary summary calls. */
   cacheDiagnostics?: PromptCacheDiagnostics;
+  cacheSettings?: SessionCacheSettings;
+  cacheNotices?: SessionCacheNotice[];
   /** Estimated composition of the prompt currently sent to the model. */
   tokenBreakdown?: RuntimeTokenBreakdown;
   tools: RuntimeToolDefinition[];
@@ -1268,6 +1344,8 @@ export interface MemoryDocumentSnapshot {
   scope: "global" | "project";
   /** `entry` is one memory body file; `index` is the file that lists them. */
   kind?: "index" | "entry" | "jotting";
+  /** Review of the saved jotting revision. A completed batch may produce no durable entry. */
+  reviewStatus?: "pending" | "reviewed" | "unknown";
   label: string;
   filePath: string;
   directory: string;
@@ -1375,12 +1453,15 @@ export interface SessionNamingConfigurationInput {
  */
 export interface SummarizationModelConfiguration {
   model: string;
+  /** Number of consecutive tool cleanups allowed before a model summary. */
+  maxConsecutiveCleanups?: number;
   /** 配了但现在找不到（模型被删、凭证没了）：总结已经回退到会话模型在跑。 */
   unavailable?: boolean;
 }
 
 export interface SummarizationModelConfigurationInput {
   model: string;
+  maxConsecutiveCleanups?: number;
 }
 
 /** User-configured models for dispatched subagents. */
@@ -1600,6 +1681,8 @@ export interface SessionSnapshot {
   backgroundWait?: BackgroundWaitState;
   /** A stop was delivered; the turn is winding down and may still be finishing a tool. */
   aborting?: boolean;
+  /** Latest preflight/turn error message if the last prompt failed before producing a reply. */
+  lastPromptError?: string;
   responseMetrics?: ResponseMetrics;
   responseMetricsHistory: ResponseMetrics[];
   contextUsage?: ContextUsage;
@@ -1658,21 +1741,22 @@ export type RuntimeCommand =
   | { type: "get_mcp_configuration"; cwd?: string }
   | { type: "get_mcp_json" }
   | { type: "save_mcp_json"; content: string; cwd?: string }
-  | { type: "get_mcp_status" }
+  | { type: "get_mcp_settings"; cwd?: string }
+  | { type: "get_mcp_status"; cwd?: string }
   | { type: "save_mcp_server"; server: McpServerConfiguration; previousName?: string; cwd?: string }
   | { type: "remove_mcp_server"; name: string; scope?: "global" | "project"; cwd?: string }
   | { type: "set_mcp_server_enabled"; name: string; enabled: boolean; cwd: string }
   | { type: "enable_mcp_imports"; imports: McpImportConfiguration["kind"][]; cwd?: string }
   | { type: "discover_mcp_servers"; cwd?: string }
   | { type: "import_mcp_servers"; input: ImportMcpServersInput }
-  | { type: "connect_mcp_server"; name: string }
-  | { type: "start_mcp_auth"; name: string }
-  | { type: "await_mcp_auth"; name: string }
+  | { type: "connect_mcp_server"; cwd?: string; name: string }
+  | { type: "start_mcp_auth"; cwd?: string; name: string }
+  | { type: "await_mcp_auth"; cwd?: string; name: string }
   /** 浏览器回调已经到手，换令牌并重连——和上面那步分开，界面才说得出自己在等什么。 */
-  | { type: "finish_mcp_auth"; name: string }
-  | { type: "cancel_mcp_auth"; name: string }
-  | { type: "complete_mcp_auth"; name: string; input: string }
-  | { type: "logout_mcp_server"; name: string }
+  | { type: "finish_mcp_auth"; cwd?: string; name: string }
+  | { type: "cancel_mcp_auth"; cwd?: string; name: string }
+  | { type: "complete_mcp_auth"; cwd?: string; name: string; input: string }
+  | { type: "logout_mcp_server"; cwd?: string; name: string }
   | { type: "get_memory_configuration"; cwd?: string }
   | { type: "save_memory_configuration"; input: SaveMemoryConfigurationInput; cwd?: string }
   | { type: "get_subagent_configuration" }
@@ -1692,6 +1776,8 @@ export type RuntimeCommand =
   | { type: "remove_skill_path"; path: string; cwd?: string }
   | { type: "set_enable_skill_commands"; enabled: boolean; cwd?: string }
   | { type: "get_runtime_inspection" }
+  | { type: "get_session_cache_settings" }
+  | { type: "set_session_cache_settings"; patch: SessionCacheSettingsPatch }
   | { type: "set_session_system_prompt"; prompt?: string }
   | { type: "set_session_skill_enabled"; filePath: string; enabled: boolean }
   | { type: "set_session_mcp_server_enabled"; name: string; enabled: boolean }
@@ -1713,9 +1799,13 @@ export type RuntimeCommand =
   | { type: "pin_session"; cwd: string; sessionPath: string; pinned: boolean }
   | { type: "fork_session"; cwd: string; sessionPath: string }
   | { type: "move_session"; cwd: string; sessionPath: string; targetCwd: string }
-  | { type: "create_session"; cwd: string; model?: SessionModelSelection; agentMode?: AgentMode }
+  /** Prepare the inspector before the first prompt. Does not select or persist a conversation. */
+  | { type: "prepare_session"; cwd: string; model?: SessionModelSelection; agentMode?: AgentMode }
+  | { type: "discard_session_draft" }
+  | { type: "create_session"; cwd: string; model?: SessionModelSelection; agentMode?: AgentMode; fast?: boolean; draftRuntimeId?: string }
   | { type: "open_session"; cwd: string; sessionPath: string }
   | { type: "open_workspace"; cwd: string }
+  | { type: "open_workspace_chief"; cwd: string; model?: SessionModelSelection }
   | { type: "prompt"; text: string; promptDocument?: PromptDocument; images?: PromptImage[]; clientMessageId?: string }
   /** `restoreCode`：先把工作区退回这条消息发出时的检查点，再重新发送。 */
   | { type: "rewind_prompt"; entryId: string; text: string; promptDocument?: PromptDocument; images?: PromptImage[]; clientMessageId?: string; restoreCode?: boolean }

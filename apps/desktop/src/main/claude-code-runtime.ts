@@ -96,7 +96,8 @@ export class ClaudeCodeRuntimeManager {
   private readonly histories = new Map<string, Pick<ClaudeCodeHistory, "list">>();
   /** Failed cleanup stays owned even when its bounded terminal replay is evicted. */
   private readonly processTrees = new Set<OwnedPtyProcessTree>();
-  private readonly watchedDirectories = new Set<string>();
+  /** Directory to last broadcast, bounded together with the history watcher. */
+  private readonly watchedDirectories = new Map<string, string | undefined>();
   private readonly directory: string;
   private readonly bridge: ClaudeCodeHookBridge;
   private bridgeReady: Promise<void> | undefined;
@@ -149,6 +150,11 @@ export class ClaudeCodeRuntimeManager {
     this.assertOpen();
     const sessions = await this.readSessions(directory);
     if (sessions.length) this.watchDirectory(directory);
+    // A direct read can observe a transient change between broadcasts. Let
+    // the next poll resync all windows if they may have seen different lists.
+    if (this.watchedDirectories.has(directory) && this.watchedDirectories.get(directory) !== JSON.stringify(sessions)) {
+      this.watchedDirectories.set(directory, undefined);
+    }
     return sessions;
   }
 
@@ -926,19 +932,19 @@ export class ClaudeCodeRuntimeManager {
   }
 
   private watchDirectory(cwd: string): void {
-    this.watchedDirectories.add(cwd);
+    if (!this.watchedDirectories.has(cwd)) this.watchedDirectories.set(cwd, undefined);
     // A single bounded watcher, independent of token output volume. History is
     // incrementally cached by ClaudeCodeHistory; this only updates sidebar titles.
     if (!this.refreshTimer) {
       this.refreshTimer = setInterval(() => {
         if (this.refreshing || this.disposed) return;
         this.refreshing = true;
-        Promise.all([...this.watchedDirectories].slice(-32).map((directory) => this.refresh(directory)))
+        Promise.all([...this.watchedDirectories.keys()].map((directory) => this.refresh(directory, true)))
           .finally(() => { this.refreshing = false; });
       }, this.options.dependencies?.refreshMs ?? 3_000);
       this.refreshTimer.unref();
     }
-    if (this.watchedDirectories.size > 32) this.watchedDirectories.delete(this.watchedDirectories.values().next().value!);
+    if (this.watchedDirectories.size > 32) this.watchedDirectories.delete(this.watchedDirectories.keys().next().value!);
   }
 
   private registeredSession(entry: ClaudeCodeOwnedSession, cwd: string): ClaudeCodeSession {
@@ -1008,11 +1014,17 @@ export class ClaudeCodeRuntimeManager {
     return [...merged.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  private async refresh(cwd: string): Promise<void> {
+  private async refresh(cwd: string, periodic = false): Promise<void> {
     try {
       const revision = this.membershipRevision;
       const sessions = await this.readSessions(cwd);
-      if (!this.disposed && revision === this.membershipRevision) this.options.onSessions({ cwd, sessions });
+      if (this.disposed || revision !== this.membershipRevision) return;
+      // Lifecycle events always publish. Only suppress identical timer ticks,
+      // which otherwise re-render all sidebars and wake remote clients every 3 s.
+      const snapshot = JSON.stringify(sessions);
+      if (periodic && this.watchedDirectories.get(cwd) === snapshot) return;
+      this.options.onSessions({ cwd, sessions });
+      if (this.watchedDirectories.has(cwd)) this.watchedDirectories.set(cwd, snapshot);
     } catch (error) {
       this.options.log?.("Claude Code 历史刷新失败", error);
     }

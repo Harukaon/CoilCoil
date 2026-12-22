@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { CoilCoilRuntime, CoilCoilRuntimeOptions } from "@coilcoil/runtime-core";
-import type { RuntimeCommand, RuntimeWireMessage, SessionSnapshot } from "@coilcoil/runtime-protocol";
+import type { AgentMode, RuntimeCommand, RuntimeWireMessage, SessionModelSelection, SessionSnapshot } from "@coilcoil/runtime-protocol";
 import { RuntimeServer } from "../src/index.js";
 
 function deferred() {
@@ -63,8 +63,18 @@ class LifecycleRuntime {
     const gate = this.commandGates[this.commandCalls++];
     await gate?.promise;
     if (!this.resourceAlive) throw new Error("session was disposed during the command");
+    this.snapshotValue = { ...this.snapshotValue!, fast: enabled };
     return enabled;
   }
+  async setSessionModel(model: SessionModelSelection) {
+    this.snapshotValue = { ...this.snapshotValue!, thinkingLevel: model.thinkingLevel,
+      model: { provider: model.provider, id: model.modelId, name: model.modelId, reasoning: false } };
+  }
+  async setDraftAgentMode(agentMode: AgentMode) {
+    this.snapshotValue = { ...this.snapshotValue!, agentMode };
+  }
+  async setSessionSkillEnabled(_filePath: string, _enabled: boolean) {}
+  async getRuntimeInspection() { return { ordinal: this.ordinal }; }
   async snapshot() { return this.snapshotValue!; }
   async steer(text: string, _images?: unknown[], clientMessageId?: string) {
     const steering = { id: clientMessageId!, text, timestamp: 1 };
@@ -135,6 +145,137 @@ function fixture(t: { after(fn: () => unknown): void }, configure?: (runtime: Li
   const request = (command: RuntimeCommand, runtimeId?: string) => server.handle({ id: `request-${++requestId}`, runtimeId, command });
   const create = (name: string) => request({ type: "create_session", cwd: join(directory, name) });
   return { directory, server, runtimes, messages, request, create };
+}
+
+test("an ordinary first send needs no preview and applies Fast before returning", async (t) => {
+  const { directory, runtimes, request } = fixture(t);
+  assert.equal(runtimes.length, 1);
+  const created = await request({ type: "create_session", cwd: directory, fast: true });
+  assert.equal(created.ok, true);
+  assert.equal((created.result as SessionSnapshot).fast, true);
+  assert.equal(runtimes.length, 2, "only the control runtime and a single conversation");
+  assert.equal(runtimes[1].commandCalls, 1);
+  const ordinary = await request({ type: "create_session", cwd: directory, fast: false });
+  assert.equal(ordinary.ok, true);
+  assert.equal(runtimes[2].commandCalls, 0, "do not invoke Fast on a model when it was not selected");
+});
+
+test("a draft is invisible to session routing and cannot be claimed or configured from another workspace", async (t) => {
+  const { directory, server, runtimes, messages, request, create } = fixture(t);
+  const cwd = join(directory, "a");
+  const other = join(directory, "b");
+  const live = (await create("a")).result as SessionSnapshot;
+  const draft = (await request({ type: "prepare_session", cwd })).result as SessionSnapshot;
+  const id = draft.runtimeId!;
+  assert.deepEqual((await request({ type: "get_runtime_inspection" })).result, { ordinal: 1 });
+  assert.deepEqual((await request({ type: "get_runtime_inspection" }, id)).result, { ordinal: 2 });
+  assert.ok(!messages.some((message) => "event" in message && message.runtimeId === id && message.event.type === "session_snapshot"));
+  const contexts = await server.accessMcp({ action: "contexts" }) as { contexts: Array<{ runtimeId: string }> };
+  assert.deepEqual(contexts.contexts.map((item) => item.runtimeId), [live.runtimeId]);
+  assert.equal((await request({ type: "create_session", cwd: other, draftRuntimeId: id })).ok, false);
+  assert.equal((await request({ type: "prepare_session", cwd: other }, id)).ok, false);
+  assert.match((await request({ type: "set_mcp_server_enabled", name: "fixture", enabled: true, cwd: other }, id)).error ?? "", /工作目录/);
+  assert.equal((await request({ type: "steer", text: "early" }, id)).ok, false);
+  assert.match((await request({ type: "run_memory_now" }, id)).error ?? "", /运行时配置/);
+  assert.match((await request({ type: "prompt", text: "early" }, id)).error ?? "", /运行时配置/);
+  assert.equal((await request({ type: "delete_session", cwd, sessionPath: live.session.path })).ok, true);
+  assert.deepEqual((await request({ type: "get_runtime_inspection" })).result, { ordinal: 0 }, "release cannot select a draft");
+  const created = await request({ type: "create_session", cwd, draftRuntimeId: id, fast: true });
+  assert.equal(created.ok, true);
+  assert.equal((created.result as SessionSnapshot).runtimeId, id);
+  assert.equal((created.result as SessionSnapshot).fast, true);
+  assert.equal(messages.filter((message) => "event" in message && message.runtimeId === id && message.event.type === "session_snapshot").length, 1);
+  assert.equal((await request({ type: "create_session", cwd, draftRuntimeId: id })).ok, false);
+  await request({ type: "discard_session_draft" }, id);
+  assert.equal(runtimes[2].disposeCalls, 0, "late draft cleanup cannot close a claimed session");
+});
+
+test("discard waits for an accepted update and prevents any later claim, including from the same workspace", async (t) => {
+  const { directory: cwd, runtimes, request } = fixture(t);
+  const id = ((await request({ type: "prepare_session", cwd })).result as SessionSnapshot).runtimeId!;
+  const gate = deferred();
+  t.mock.method(runtimes[1], "setSessionSkillEnabled", async () => gate.promise);
+  const updating = request({ type: "set_session_skill_enabled", filePath: "one", enabled: false }, id);
+  const closing = request({ type: "discard_session_draft" }, id);
+  const claim = { type: "create_session" as const, cwd, draftRuntimeId: id };
+  try {
+    assert.equal((await request(claim)).ok, false);
+    assert.equal(runtimes[1].disposeCalls, 0);
+  } finally { gate.resolve(); }
+  assert.equal((await updating).ok, true);
+  assert.equal((await closing).ok, true);
+  assert.equal((await request(claim)).ok, false);
+  assert.equal(runtimes[1].disposeCalls, 1);
+});
+
+test("promotion waits for draft reconfiguration and policy writes, then applies the captured first-send selection", async (t) => {
+  const { directory: cwd, runtimes, request } = fixture(t);
+  const id = ((await request({ type: "prepare_session", cwd })).result as SessionSnapshot).runtimeId!;
+  const runtime = runtimes[1];
+  const gate = deferred();
+  const calls: string[] = [];
+  const model = { provider: "test", modelId: "draft", thinkingLevel: "off" as const };
+  t.mock.method(runtime, "setSessionModel", async (input: SessionModelSelection) => {
+    calls.push(input.modelId);
+    if (input.modelId === "draft") await gate.promise;
+    await LifecycleRuntime.prototype.setSessionModel.call(runtime, input);
+  });
+  t.mock.method(runtime, "setSessionSkillEnabled", async () => { calls.push("skill"); });
+  const preparing = request({ type: "prepare_session", cwd, model, agentMode: "unrestricted" }, id);
+  const writing = request({ type: "set_session_skill_enabled", filePath: "one", enabled: false }, id);
+  const claim = { type: "create_session" as const, cwd, model: { ...model, modelId: "final" },
+    agentMode: "standard" as const, fast: true, draftRuntimeId: id };
+  const promoting = request(claim);
+  try {
+    assert.equal((await request(claim)).ok, false);
+    assert.equal((await request({ type: "prepare_session", cwd }, id)).ok, false);
+    assert.equal((await request({ type: "set_session_skill_enabled", filePath: "late", enabled: false }, id)).ok, false);
+    assert.deepEqual(calls, ["draft"]);
+  } finally { gate.resolve(); }
+  const [prepared, written, promoted] = await Promise.all([preparing, writing, promoting]);
+  assert.ok(prepared.ok && written.ok && promoted.ok);
+  assert.deepEqual(calls, ["draft", "skill", "final"]);
+  const settled = promoted.result as SessionSnapshot;
+  assert.equal(settled.runtimeId, id);
+  assert.equal(settled.model?.id, "final");
+  assert.equal(settled.agentMode, "standard");
+  assert.equal(settled.fast, true);
+});
+
+test("a queued promotion cannot silently skip a failed write and the same draft can retry", async (t) => {
+  const { directory: cwd, runtimes, request } = fixture(t);
+  const id = ((await request({ type: "prepare_session", cwd })).result as SessionSnapshot).runtimeId!;
+  t.mock.method(runtimes[1], "setSessionSkillEnabled", async () => { throw new Error("policy failed"); }, { times: 1 });
+  const skill = { type: "set_session_skill_enabled" as const, filePath: "one", enabled: false };
+  const claim = { type: "create_session" as const, cwd, draftRuntimeId: id };
+  const [write, promotion] = await Promise.all([request(skill, id), request(claim)]);
+  assert.equal(write.ok, false);
+  assert.equal(promotion.error, "policy failed");
+  assert.equal((await request(skill, id)).ok, true);
+  assert.equal((await request(claim)).ok, true);
+});
+
+for (const fails of [true, false]) {
+  test(`switching away while promotion ${fails ? "fails" : "succeeds"} preserves the newer selection and cleans up only abandoned drafts`, async (t) => {
+    const { directory: cwd, runtimes, request } = fixture(t);
+    const id = ((await request({ type: "prepare_session", cwd })).result as SessionSnapshot).runtimeId!;
+    const gate = deferred();
+    t.mock.method(runtimes[1], "setSessionFast", async () => {
+      await gate.promise;
+      if (fails) throw new Error("Fast unavailable");
+      return true;
+    });
+    const promoting = request({ type: "create_session", cwd, draftRuntimeId: id, fast: true });
+    const discarding = request({ type: "discard_session_draft" }, id);
+    try {
+      assert.equal((await request({ type: "open_session", cwd, sessionPath: join(cwd, "another.jsonl") })).ok, true);
+      assert.equal(runtimes[1].disposeCalls, 0);
+    } finally { gate.resolve(); }
+    assert.equal((await promoting).ok, !fails);
+    assert.equal((await discarding).ok, true);
+    assert.equal(runtimes[1].disposeCalls, fails ? 1 : 0);
+    assert.deepEqual((await request({ type: "get_runtime_inspection" })).result, { ordinal: 2 });
+  });
 }
 
 test("shutdown rejects new commands before allocating or invoking a runtime", async (t) => {

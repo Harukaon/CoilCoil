@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { registerBunOAuthFlows as registerBundledOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import type { McpManager } from "@coilcoil/mcp";
+import { subagentSettingsChanged } from "@coilcoil/workflow/extensions/subagents/configuration.js";
 import {
   type McpConfigurationSnapshot,
   type ProjectSnapshot,
@@ -50,6 +51,7 @@ import {
   ReconstructedSessionState,
   CoilCoilRuntimeOptions,
 } from "./runtime-state.js";
+import type { WorkspaceChiefHost } from "./runtime-chief-rpc.js";
 import { installModelOverrides } from "./model-overrides.js";
 import { syncSubscriptionAccounts } from "./subscription-accounts.js";
 import {
@@ -61,6 +63,7 @@ import {
 import {
   setGlobalToolPurposeAuditEnabled,
 } from "./session-values.js";
+import { safeRealPath } from "./runtime-utils.js";
 
 export abstract class RuntimeBase {
   readonly agentDir: string;
@@ -82,6 +85,10 @@ export abstract class RuntimeBase {
 
 
   protected readonly emitEvent: EventSink;
+
+  protected readonly workspaceChiefHost?: WorkspaceChiefHost;
+
+  protected readonly workspaceChiefWatcherId?: string;
 
   protected readonly extensionPaths: string[];
 
@@ -119,8 +126,12 @@ export abstract class RuntimeBase {
     // negotiate HTTP/2 and surface idle stream errors as uncaught exceptions.
     configureHttpDispatcher();
     this.agentDir = resolve(options.agentDir);
-    this.sessionDir = resolve(options.sessionDir);
+    const resolvedSessionDir = resolve(options.sessionDir);
+    mkdirSync(resolvedSessionDir, { recursive: true });
+    this.sessionDir = safeRealPath(resolvedSessionDir);
     this.checkpointsEnabled = options.checkpoints !== false;
+    this.workspaceChiefHost = options.workspaceChiefHost;
+    this.workspaceChiefWatcherId = options.workspaceChiefWatcherId;
     this.log = options.log ?? new DiagnosticLog({
       directory: join(this.agentDir, DIAGNOSTIC_LOG_DIRECTORY),
       process: "runtime",
@@ -153,7 +164,6 @@ export abstract class RuntimeBase {
       ? seedLegacyConfiguration(this.agentDir, resolve(options.legacyAgentDir))
       : false;
     migrateLegacyResponsesWsIdentity(this.agentDir);
-    mkdirSync(this.sessionDir, { recursive: true });
   }
 
   /**
@@ -196,7 +206,9 @@ export abstract class RuntimeBase {
 
   protected abstract readDisabledMcpServers(): Set<string>;
 
-  protected abstract cleanRemovedMcpServerState(adapter: McpAdapterConfigModule, cwd?: string): boolean;
+  protected abstract cleanRemovedMcpServerState(adapter: McpAdapterConfigModule, cwd?: string): {
+    removed: Set<string>; disabled: Set<string>; changed: boolean;
+  };
 
   protected abstract loadEffectiveMcpConfiguration(adapter: McpAdapterConfigModule, cwd?: string): McpAdapterEffectiveConfig;
 
@@ -209,7 +221,8 @@ export abstract class RuntimeBase {
   abstract getMcpConfiguration(cwd?: string): Promise<McpConfigurationSnapshot>;
 
   /** The runtime's own MCP client; see `runtime-inspection-mcp.ts`. */
-  protected abstract mcpManager(): McpManager;
+  protected abstract mcpManager(cwd?: string, browserScopeId?: string): McpManager;
+  private mcpStartupScheduled = false;
 
   protected abstract reconstructState(session: AgentSession): ReconstructedSessionState;
 
@@ -236,11 +249,12 @@ export abstract class RuntimeBase {
 
   async initialize(): Promise<RuntimeBootstrap> {
     await this.ready();
-    // MCP 管理器一造出来就会在后台把启用的服务器都连上。以前它是等第一次查状态
-    // 才被造出来，而第一次查状态发生在打开会话之后——等于「开机预连」要等用户先
-    // 点开一个对话，白白错过了启动到第一次用之间的那段时间。这里只是把它造出来，
-    // 连接仍然是后台跑的，披露给 Agent 也仍然按需。
-    try { this.mcpManager(); } catch { /* 起不来就算了，不该拖住运行时 */ }
+    // Bootstrap may follow warmup(). Preconnect once at startup, never as
+    // a side effect of reading status or opening another conversation.
+    if (!this.mcpStartupScheduled) {
+      this.mcpStartupScheduled = true;
+      void this.mcpManager().warmUpConnections().catch(() => undefined);
+    }
     const configuration = await this.getConfiguration();
     this.emitEvent({ type: "runtime_ready", configuration });
     return { configuration, activeSession: this.active ? await this.snapshot() : undefined };
@@ -282,6 +296,7 @@ export abstract class RuntimeBase {
   }
 
   refreshSessionModelFromRegistry(provider?: string): void {
+    subagentSettingsChanged.publish({ agentDir: this.agentDir, provider });
     const active = this.active;
     if (!active) return;
     const current = active.session.model;

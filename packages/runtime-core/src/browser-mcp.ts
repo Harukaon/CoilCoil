@@ -87,6 +87,9 @@ export function serveMcpAgentConfig(
 
 export interface McpManagerRequest {
   manager?: unknown;
+  /** Only the MCP tool registration asks for names. Never pass definitions to child agents. */
+  includeServerNames?: boolean;
+  serverNames?: string[];
 }
 
 /**
@@ -100,11 +103,17 @@ export interface McpManagerRequest {
 export function serveMcpManager(
   bus: { on?(channel: string, handler: (data: unknown) => void): () => void },
   read: () => unknown,
+  configuration?: () => McpAdapterEffectiveConfig | undefined,
 ): () => void {
   if (typeof bus.on !== "function") return () => undefined;
   return bus.on(MCP_MANAGER_CHANNEL, (data) => {
     if (!data || typeof data !== "object") return;
-    (data as McpManagerRequest).manager = read();
+    const request = data as McpManagerRequest;
+    request.manager = read();
+    if (request.includeServerNames === true) {
+      const servers = configuration?.()?.mcpServers;
+      if (servers) request.serverNames = Object.keys(servers).filter((name) => servers[name]?.disabled !== true);
+    }
   });
 }
 
@@ -121,7 +130,7 @@ export function serveMcpToExtension(
   read: { configuration: () => McpAdapterEffectiveConfig | undefined; manager: () => unknown },
 ): void {
   serveMcpAgentConfig(bus, read.configuration);
-  serveMcpManager(bus, read.manager);
+  serveMcpManager(bus, read.manager, read.configuration);
 }
 
 export function mcpConfigurationForAgent(
@@ -323,6 +332,7 @@ export function withoutRivalBrowserConfigurations(
 export let mcpAdapterConfigModule: Promise<McpAdapterConfigModule> | undefined;
 
 export function loadMcpAdapterConfigModule(): Promise<McpAdapterConfigModule> {
+  if (mcpAdapterConfigModule) return mcpAdapterConfigModule;
   const { createJiti } = require("jiti") as typeof import("jiti");
   const jiti = createJiti(import.meta.url, { interopDefault: true });
   mcpAdapterConfigModule ??= jiti.import(join(resolvePackageDirectory("pi-mcp-adapter"), "config.ts")) as Promise<McpAdapterConfigModule>;

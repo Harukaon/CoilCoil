@@ -104,6 +104,10 @@ test("the standards are English, and leave testing and committing out", () => {
     /create commits/,
     "whether to commit follows the user's own preferences, not a default rule",
   );
+  assert.match(COILCOIL_ENGINEERING_STANDARDS, /html-widget/);
+  assert.match(COILCOIL_ENGINEERING_STANDARDS, /--card-border/);
+  assert.match(COILCOIL_ENGINEERING_STANDARDS, /Spark Agent/);
+  assert.doesNotMatch(COILCOIL_ENGINEERING_STANDARDS, /CoilCoil/);
 });
 
 test("a subagent gets the main agent's Git rules, reworded only where they talk to the user", () => {

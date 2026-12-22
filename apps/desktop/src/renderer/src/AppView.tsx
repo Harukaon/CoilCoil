@@ -1,4 +1,4 @@
-import { PanelLeft, PanelRight } from "lucide-react";
+import { FolderTree, PanelLeft, PanelRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isRemoteClient, MOBILE_DECK_QUERY } from "./hooks/useMobileRemote";
 
@@ -24,12 +24,15 @@ import type {
   SubagentActivity,
 } from "@coilcoil/runtime-protocol";
 import type { BrowserElementSelection } from "../../shared/desktop-api";
+import { browserScopeId } from "./features/browser/useBrowserTabs";
 import { useInAppBrowserLinks } from "./features/browser/useInAppBrowserLinks";
 import { ConversationPane } from "./features/conversation/ConversationPane";
+import type { MarkdownSessionTarget } from "./features/conversation/markdownFileLinks";
 import { MemoryWorkspace } from "./features/memory/MemoryWorkspace";
 import { SkillsWorkspace } from "./features/settings/SkillsWorkspace";
 import { WorkspaceInspector } from "./features/inspector/WorkspaceInspector";
 import { useWorkspaceInspector } from "./features/inspector/useWorkspaceInspector";
+import type { DraftRuntime } from "./features/runtime/useDraftRuntime";
 import {
   WorkspaceSidebar,
   type SessionActivityState,
@@ -41,6 +44,7 @@ import type { ClaudeCodeAvailability, ClaudeCodeSshTarget } from "../../shared/c
 import type { ClaudeCodeSelection } from "./features/claude-code/useClaudeCodeSessions";
 import { ClaudeCodeTerminalPane } from "./features/claude-code/ClaudeCodeTerminalPane";
 import { SshClaudeCodeDialog } from "./features/claude-code/SshClaudeCodeDialog";
+import { RemoteFilesPanel } from "./features/remote-files/RemoteFilesPanel";
 import { WindowDragBar } from "./ui/WindowDragBar";
 import { UsageDashboard } from "./features/usage/UsageDashboard";
 
@@ -58,10 +62,15 @@ export interface AppViewController {
   expandedProjects: Set<string>;
   expandedSessionLimits: Record<string, number>;
   snapshot?: SessionSnapshot;
+  draftRuntime?: DraftRuntime;
+  draftFast?: boolean;
   leftOpen: boolean;
   leftWidth: number;
   rightOpen: boolean;
   rightWidth: number;
+  /** The SSH remote-files panel; it takes the right track while an SSH Claude Code session is shown. */
+  sshFilesOpen: boolean;
+  setSshFilesOpen(open: boolean): void;
   workspaceSurface: WorkspaceSurface;
   loading: boolean;
   timeline: ConversationProps["timeline"];
@@ -99,6 +108,8 @@ export interface AppViewController {
   openProject(): Promise<void>;
   removeProject(owner: ProjectSelection): void;
   openConversation(owner: ProjectSelection, session: SessionSummary): Promise<void>;
+  openWorkspaceChief(owner: ProjectSelection): Promise<void>;
+  openSessionTarget(target: MarkdownSessionTarget): Promise<void>;
   archiveConversation(owner: ProjectSelection, session: SessionSummary): Promise<void>;
   deleteConversation(owner: ProjectSelection, session: SessionSummary): Promise<void>;
   deleteWorkspaceData(owner: ProjectSelection): Promise<void>;
@@ -127,13 +138,13 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
   const {
     projects, project, activeConversation, pendingProjectPath, sessionsByProject,
     sessionActivity, expandedProjects, expandedSessionLimits, snapshot,
-    leftOpen, leftWidth, rightOpen, rightWidth, workspaceSurface, loading,
+    leftOpen, leftWidth, rightOpen, rightWidth, sshFilesOpen, setSshFilesOpen, workspaceSurface, loading,
     timeline, queuedPrompts, running, activityLine, projectState, subagents,
-    startingSession, configuration, selectedModel, agentMode, agentModeLocked, fileDragActive, timelineRef,
+    startingSession, configuration, selectedModel, agentMode, agentModeLocked, fileDragActive, timelineRef, draftRuntime, draftFast,
     shouldAutoScrollRef, composer, inspector, setExpandedProjects,
     setExpandedSessionLimits, setSessionsByProject, setWorkspaceSurface,
     setSettingsOpen, setSettingsSection, setPendingAgentMode, setLeftOpen, beginResize,
-    startNewConversation, startClaudeCodeConversation, startClaudeCodeSshConversation, claudeCodeAvailability, claudeCodeSelection, resumeClaudeCode, deactivateClaudeCode, openProject, removeProject, openConversation,
+    startNewConversation, startClaudeCodeConversation, startClaudeCodeSshConversation, claudeCodeAvailability, claudeCodeSelection, resumeClaudeCode, deactivateClaudeCode, openProject, removeProject, openConversation, openWorkspaceChief, openSessionTarget,
     archiveConversation, deleteConversation, deleteWorkspaceData,
     renameConversation, pinConversation, forkConversation,
     moveConversation, reorderProjects,
@@ -161,6 +172,10 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
 
   const [inspectorAddControlTarget, setInspectorAddControlTarget] = useState<HTMLDivElement | null>(null);
   const mobileRemote = isRemoteClient() && window.matchMedia(MOBILE_DECK_QUERY).matches;
+  // Uploads and downloads use this computer's file dialogs, so the panel is desktop-only.
+  const sshFilesTarget = workspaceSurface === "conversation" && !isRemoteClient() ? claudeCodeSelection?.ssh : undefined;
+  const sshFilesVisible = Boolean(sshFilesTarget) && sshFilesOpen;
+  const shellRightOpen = claudeCodeSelection && workspaceSurface === "conversation" ? sshFilesVisible : rightOpen;
   const attachBrowserElement = (selection: BrowserElementSelection): void => {
     insertBrowserElement(selection);
     composer.focus();
@@ -179,16 +194,17 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
   }, []);
 
   useInAppBrowserLinks({
-    scopeId: snapshot?.runtimeId ?? project?.path ?? "default",
+    scopeId: browserScopeId(snapshot, project?.path),
     openBrowser: inspector.openBrowserTab,
     openFile: inspector.openFilePath,
+    openSession: (target) => { void openSessionTarget(target); },
     reportError: toastError,
   });
 
   return (
     <main
       ref={shellRef}
-      className={`app-shell workspace-${workspaceSurface} ${motionReadySurface === workspaceSurface ? "workspace-motion-ready" : ""} ${leftOpen ? "" : "left-collapsed"} ${rightOpen ? "" : "right-collapsed"}`}
+      className={`app-shell workspace-${workspaceSurface} ${motionReadySurface === workspaceSurface ? "workspace-motion-ready" : ""} ${leftOpen ? "" : "left-collapsed"} ${shellRightOpen ? "" : "right-collapsed"} ${sshFilesVisible ? "ssh-files-open" : ""}`}
       style={{ "--sidebar-width": `${leftWidth}px`, "--inspector-width": `${rightWidth}px` } as React.CSSProperties}
     >
       {/* 固定的全窗口顶栏拖动层不跟随三栏布局移动，避免侧栏动画后 Electron 继续使用旧矩形。 */}
@@ -198,6 +214,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
         activeProject={project}
         activeSessionId={activeConversation?.id}
         activeSessionPath={activeConversation?.path}
+        activeSessionRole={pendingProjectPath ? undefined : activeConversation?.role}
         sessionsByProject={sessionsByProject}
         sessionActivity={sessionActivity}
         expandedProjects={expandedProjects}
@@ -214,6 +231,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
           return next;
         })}
         onShowMoreSessions={(path, limit) => setExpandedSessionLimits((current) => ({ ...current, [path]: limit }))}
+        onOpenWorkspaceChief={(owner) => { void openWorkspaceChief(owner); }}
         onOpenConversation={(owner, session) => { void openConversation(owner, session); }}
         onArchiveConversation={(owner, session) => { void archiveConversation(owner, session); }}
         onDeleteConversation={(owner, session) => { void deleteConversation(owner, session); }}
@@ -255,7 +273,34 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
       ) : workspaceSurface === "usage" ? (
         <UsageDashboard onBack={() => setWorkspaceSurface("conversation")} />
       ) : claudeCodeSelection ? (
-        <ClaudeCodeTerminalPane selection={claudeCodeSelection} onResume={resumeClaudeCode} />
+        <>
+          <ClaudeCodeTerminalPane
+            selection={claudeCodeSelection}
+            onResume={resumeClaudeCode}
+            headerActions={sshFilesTarget ? (
+              <button
+                className="icon-button claude-code-files-toggle no-drag"
+                type="button"
+                title={sshFilesOpen ? "收起远程文件" : "远程文件"}
+                aria-label={sshFilesOpen ? "收起远程文件" : "展开远程文件"}
+                aria-pressed={sshFilesOpen}
+                onClick={() => setSshFilesOpen(!sshFilesOpen)}
+              >
+                <FolderTree size={17} />
+              </button>
+            ) : null}
+          />
+          {/* Mounted while hidden so the tree and its cache survive a toggle; keyed by host and directory. */}
+          {sshFilesTarget ? (
+            <RemoteFilesPanel
+              key={`${sshFilesTarget.hostAlias}\0${sshFilesTarget.remoteCwd}`}
+              target={sshFilesTarget}
+              open={sshFilesOpen}
+              onClose={() => setSshFilesOpen(false)}
+            />
+          ) : null}
+          {sshFilesVisible ? <div className="panel-resizer right-resizer" role="separator" aria-label="调整远程文件栏宽度" aria-orientation="vertical" onPointerDown={(event) => beginResize("right", event)} /> : null}
+        </>
       ) : (
         <>
           <ConversationPane
@@ -287,7 +332,8 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
             agentMode={agentMode}
             agentModeLocked={agentModeLocked}
             modelMenuOpen={modelMenuOpen}
-            modelChanging={modelChanging}
+            modelChanging={modelChanging || startingSession}
+            draftFast={draftFast}
             onDragEnter={handleFileDragEnter}
             onDragOver={handleFileDragOver}
             onDragLeave={handleFileDragLeave}
@@ -327,6 +373,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
             projectPath={project?.path}
             projectState={projectState}
             snapshot={snapshot}
+            draftRuntime={draftRuntime}
             configuration={configuration}
             onOpenFiles={inspector.openFilesTab}
             onOpenBrowser={inspector.openBrowserTab}

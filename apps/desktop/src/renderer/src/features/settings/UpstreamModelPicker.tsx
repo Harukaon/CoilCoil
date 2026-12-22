@@ -3,11 +3,9 @@ import { useEffect, useMemo, useState } from "react";
 import { Modal } from "../../ui/dialog";
 import { catalogSourceLabel, loadModelCatalog, lookupModelMeta, type ModelCatalogMeta } from "./modelCatalog";
 import { Checkbox, TextField } from "../../ui/form";
+import type { UpstreamProviderModel } from "@coilcoil/runtime-protocol";
 
-export interface UpstreamModelOption {
-  id: string;
-  name?: string;
-}
+export type UpstreamModelOption = UpstreamProviderModel;
 
 export function UpstreamModelPicker({
   models,
@@ -100,7 +98,9 @@ export function UpstreamModelPicker({
                 </span>
                 <span className="upstream-model-picker-tags">
                   {configured ? <em className="configured">已配置</em> : null}
-                  <em>{catalogReady ? catalogSourceLabel(meta ?? { sources: [] }) : "…"}</em>
+                  <em>{model.llamaCpp
+                    ? model.llamaCpp.status === "unloaded" ? "首次使用时加载" : model.llamaCpp.status === "sleeping" ? "休眠" : "已加载"
+                    : catalogReady ? catalogSourceLabel(meta ?? { sources: [] }) : "…"}</em>
                 </span>
               </label>
             );

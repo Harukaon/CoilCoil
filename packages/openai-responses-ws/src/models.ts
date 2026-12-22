@@ -1,8 +1,13 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEFAULT_MAX_TOKENS = 16_384;
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+// Codex also lists Ultra and Persistent modes. Neither is a fixed reasoning.effort.
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const CODEX_DEFAULTS = new Map<string, Model<"openai-codex-responses">>(
+  Object.values(OPENAI_CODEX_MODELS).map((model) => [model.id, model]),
+);
 
 interface RemoteModel {
   slug?: unknown;
@@ -75,18 +80,22 @@ function toModel(value: unknown): { model: OpenAIResponsesWsModel; fast: boolean
   if (String(remote.visibility ?? "").toLowerCase() === "hide") return undefined;
   const id = nonEmptyString(remote.slug, remote.id);
   if (!id) return undefined;
-  const efforts = reasoningEfforts(remote.supported_reasoning_levels);
+  // Some proxies return only IDs. Fill gaps for exact matches without adding unlisted models.
+  const defaults = CODEX_DEFAULTS.get(id);
+  const efforts = Array.isArray(remote.supported_reasoning_levels)
+    ? reasoningEfforts(remote.supported_reasoning_levels)
+    : undefined;
   return {
     model: {
       id,
-      name: nonEmptyString(remote.display_name, remote.name, id) ?? id,
+      name: nonEmptyString(remote.display_name, remote.name) ?? defaults?.name ?? id,
       api: "coilcoil-openai-responses-ws" as Api,
-      reasoning: efforts.some((effort) => effort !== "none"),
-      thinkingLevelMap: thinkingLevelMap(efforts),
-      input: inputModalities(remote.input_modalities),
+      reasoning: efforts ? efforts.some((effort) => effort !== "none") : defaults?.reasoning ?? false,
+      thinkingLevelMap: efforts ? thinkingLevelMap(efforts) : defaults?.thinkingLevelMap,
+      input: inputModalities(remote.input_modalities ?? defaults?.input),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: positiveNumber(remote.context_window, remote.max_context_window) ?? DEFAULT_CONTEXT_WINDOW,
-      maxTokens: positiveNumber(remote.max_output_tokens) ?? DEFAULT_MAX_TOKENS,
+      contextWindow: positiveNumber(remote.context_window, remote.max_context_window) ?? defaults?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+      maxTokens: positiveNumber(remote.max_output_tokens) ?? defaults?.maxTokens ?? DEFAULT_MAX_TOKENS,
     },
     fast: Array.isArray(remote.service_tiers) && remote.service_tiers.length > 0,
   };

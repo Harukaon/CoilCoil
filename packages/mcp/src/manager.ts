@@ -15,6 +15,8 @@
  * user; the panel asks a question, this connects for real, and the answer is
  * whatever came back.
  */
+import { isDeepStrictEqual } from "node:util";
+import { summarizeMcpServers } from "@coilcoil/runtime-protocol";
 import type {
   McpRuntimeStatus,
   McpServerConfiguration,
@@ -28,6 +30,9 @@ import { diagnoseMcpCall } from "./call-diagnostics.js";
 import { launchFor, type EnvironmentSource } from "./definition.js";
 import { autoRetryDelay, isCredentialRejection } from "./retry-policy.js";
 
+/** Validate against the live connection's schema immediately before dispatch. */
+type ValidateArguments = (tool: McpToolSummary | undefined, args: Record<string, unknown>) => Record<string, unknown>;
+
 export interface McpManagerOptions {
   /** Re-read on every status call: the panel edits this file while we run. */
   loadServers: () => Promise<McpServerConfiguration[]> | McpServerConfiguration[];
@@ -39,6 +44,7 @@ export interface McpManagerOptions {
   diagnostic?: McpDiagnosticLogger;
   diagnosticContext?: () => McpDiagnosticContext;
   environment?: EnvironmentSource;
+  workspace?: () => string | undefined;
   clientVersion?: string;
 }
 
@@ -80,6 +86,20 @@ const IDLE_SWEEP_MS = 30_000;
  * than an unbounded fan-out that stalls.
  */
 const CONNECT_CONCURRENCY = 2;
+
+type DirectToolsListener = (server: string, tools: readonly McpToolSummary[]) => void;
+
+function exposesDirectTools(definition: McpServerConfiguration): boolean {
+  const tools = definition.directTools;
+  return tools === true || (Array.isArray(tools) && tools.length > 0);
+}
+
+function selectDirectTools(definition: McpServerConfiguration, tools: readonly McpToolSummary[]): readonly McpToolSummary[] {
+  const wanted = definition.directTools;
+  if (!Array.isArray(wanted)) return tools;
+  const names = new Set(wanted);
+  return tools.filter((tool) => names.has(tool.name));
+}
 
 /**
  * 模型猜错的浏览器旧工具名 → 真实工具名。
@@ -163,17 +183,23 @@ export function authorizationCode(input: string): string | undefined {
 
 /** Run `work` over `items`, at most `limit` at a time, never rejecting. */
 async function mapLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
-  const queue = [...items];
-  const runners = Array.from({ length: Math.min(limit, queue.length) }, async () => {
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-      await work(next).catch(() => undefined);
+  let index = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (index < items.length) {
+      await work(items[index++]!).catch(() => undefined);
     }
   });
   await Promise.all(runners);
 }
 
 export class McpManager {
+  private closed = false;
+  private readSequence = 0;
+  private appliedSequence = 0;
+  private reading?: Promise<void>;
+  private readonly opening = new WeakMap<McpConnection, Promise<McpConnectionStatus>>();
   private readonly connections = new Map<string, McpConnection>();
+  private readonly directToolsListeners = new Set<DirectToolsListener>();
   private readonly definitions = new Map<string, McpServerConfiguration>();
   private readonly failedAt = new Map<string, number>();
   /** Consecutive failed attempts per server, for the automatic-retry backoff. */
@@ -202,32 +228,55 @@ export class McpManager {
    * connection is still pointed at the old address with the old headers, and
    * keeping it is how an edit appears to do nothing.
    */
-  private async reload(): Promise<McpServerConfiguration[]> {
-    const servers = await this.options.loadServers();
+  private reload(load?: McpManagerOptions["loadServers"]): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    // Only callers from this turn share a read. A subsequent edit or explicit
+    // settings read must be visible immediately, even with a slow reader.
+    if (!load && this.reading) return this.reading;
+    const pending = this.reconcile(load ?? this.options.loadServers);
+    if (!load) {
+      this.reading = pending;
+      queueMicrotask(() => { if (this.reading === pending) this.reading = undefined; });
+    }
+    return pending;
+  }
+
+  private async reconcile(load: McpManagerOptions["loadServers"]): Promise<void> {
+    const sequence = ++this.readSequence;
+    const servers = await load();
+    if (this.closed || sequence < this.appliedSequence) return;
+    this.appliedSequence = sequence;
     const seen = new Set<string>();
+    const closing: McpConnection[] = [];
+    const remove = (name: string): void => {
+      this.cancelAuth(name);
+      const connection = this.detach(name);
+      if (connection) closing.push(connection);
+      this.definitions.delete(name);
+    };
     for (const server of servers) {
       seen.add(server.name);
       const previous = this.definitions.get(server.name);
-      if (previous && JSON.stringify(previous) !== JSON.stringify(server)) {
-        await this.drop(server.name);
-      }
+      if (previous && isDeepStrictEqual(previous, server)) continue;
+      if (previous) remove(server.name);
       this.definitions.set(server.name, server);
     }
-    for (const name of [...this.definitions.keys()]) {
-      if (seen.has(name)) continue;
-      await this.drop(name);
-      this.definitions.delete(name);
-    }
-    return servers;
+    for (const name of this.definitions.keys()) if (!seen.has(name)) remove(name);
+    // Publish a complete definition set before yielding to slow stdio shutdown.
+    if (closing.length) await mapLimited(closing, CONNECT_CONCURRENCY, (connection) => connection.close());
   }
 
-  private async drop(name: string): Promise<void> {
+  private detach(name: string): McpConnection | undefined {
     const connection = this.connections.get(name);
     this.connections.delete(name);
     this.failedAt.delete(name);
     this.failureStreak.delete(name);
     this.lastUsedAt.delete(name);
-    await connection?.close();
+    return connection;
+  }
+
+  private async drop(name: string): Promise<void> {
+    await this.detach(name)?.close();
   }
 
   private recordOutcome(name: string, outcome: McpConnectionStatus): void {
@@ -277,9 +326,7 @@ export class McpManager {
       this.options.diagnostic?.("info", "mcp_connect_held", { server: name, status: hold.status });
       return hold;
     }
-    const status = await this.openConnection(name);
-    this.recordOutcome(name, status);
-    return { status };
+    return { status: await this.openConnection(name) };
   }
 
   /**
@@ -298,7 +345,7 @@ export class McpManager {
       const minutes = definition.idleTimeout;
       if (!minutes || minutes <= 0) continue;
       if (connection.status !== "connected") continue;
-      if ((this.activeCalls.get(connection) ?? 0) > 0) continue;
+      if (this.opening.has(connection) || (this.activeCalls.get(connection) ?? 0) > 0) continue;
       const since = this.lastUsedAt.get(name) ?? now;
       if (now - since < minutes * 60_000) continue;
       void this.drop(name);
@@ -306,7 +353,7 @@ export class McpManager {
   }
 
   private startIdleSweep(): void {
-    if (this.idleSweep) return;
+    if (this.idleSweep || this.closed) return;
     this.idleSweep = setInterval(() => this.sweepIdleConnections(), IDLE_SWEEP_MS);
     // Housekeeping must never be the reason the process stays alive.
     this.idleSweep.unref?.();
@@ -315,35 +362,77 @@ export class McpManager {
   /** Tools whose servers the user asked to register directly with the Agent. */
   async directTools(): Promise<Array<{ server: string; tool: McpToolSummary }>> {
     await this.reload();
+    return this.discoverDirectTools();
+  }
+
+  private async discoverDirectTools(includeEager = false): Promise<Array<{ server: string; tool: McpToolSummary }>> {
     const listed: Array<{ server: string; tool: McpToolSummary }> = [];
-    const wantsDirect = this.availableDefinitions()
-      .filter((definition) => definition.directTools === true || (Array.isArray(definition.directTools) && definition.directTools.length > 0));
+    const wantsDirect = this.availableDefinitions().filter((server) => exposesDirectTools(server) || (includeEager && server.lifecycle === "eager"));
     await mapLimited(wantsDirect, CONNECT_CONCURRENCY, async (definition) => {
-      const wanted = Array.isArray(definition.directTools) ? new Set(definition.directTools) : undefined;
+      if (this.definitions.get(definition.name) !== definition || this.sessionDisabled.has(definition.name)) return;
       const connection = this.connectionFor(definition.name);
       if (connection.status !== "connected" && (await this.connectAutomatically(definition.name)).status !== "connected") return;
-      for (const tool of connection.tools) {
-        if (wanted && !wanted.has(tool.name)) continue;
+      if (!exposesDirectTools(definition) || this.connections.get(definition.name) !== connection) return;
+      for (const tool of selectDirectTools(definition, connection.tools)) {
         listed.push({ server: definition.name, tool });
       }
     });
     return listed;
   }
 
+  /** Subscribe to complete per-server catalogs, including what is already connected. */
+  onDirectToolsChanged(listener: DirectToolsListener): () => void {
+    let stopped = false;
+    // The runtime can outlive the workspace that opened its current connections.
+    void this.reload().then(async () => {
+      if (stopped || this.closed) return;
+      this.directToolsListeners.add(listener);
+      for (const definition of this.availableDefinitions().filter(exposesDirectTools)) {
+        const connection = this.connections.get(definition.name);
+        if (connection?.status === "connected") this.notifyDirectTools(listener, definition, connection.tools);
+      }
+      await this.discoverDirectTools(true);
+    }).catch((error) => {
+      if (!stopped) this.options.diagnostic?.("warn", "mcp_direct_tools_discovery_failed", {}, error);
+    });
+    return () => {
+      stopped = true;
+      this.directToolsListeners.delete(listener);
+    };
+  }
+
+  private notifyDirectTools(listener: DirectToolsListener, definition: McpServerConfiguration, tools: readonly McpToolSummary[]): void {
+    try {
+      listener(definition.name, selectDirectTools(definition, tools));
+    } catch (error) {
+      this.options.diagnostic?.("warn", "mcp_direct_tools_listener_failed", { server: definition.name }, error);
+    }
+  }
+
   private connectionFor(name: string): McpConnection {
+    if (this.closed) throw new Error("MCP 管理器已关闭。");
     const existing = this.connections.get(name);
     if (existing) return existing;
     const definition = this.definitions.get(name);
     if (!definition) throw new Error(`没有找到 MCP Server「${name}」。`);
-    const connection = new McpConnection({
+    const connection: McpConnection = new McpConnection({
       definition,
       store: this.options.store,
       // Resolved lazily: the listener is only started when a login needs it, so
       // an app that never touches OAuth never opens a port.
       redirectUrl: () => this.callback.redirectUrl,
-      openAuthorization: (url) => this.recordAuthorization(name, url),
+      openAuthorization: async (url) => {
+        if (this.connections.get(name) === connection) await this.recordAuthorization(name, url);
+      },
       diagnostic: this.options.diagnostic,
+      onToolsChanged: (tools) => {
+        const current = this.definitions.get(name);
+        if (this.connections.get(name) !== connection || !current || current.disabled
+          || this.sessionDisabled.has(name) || !exposesDirectTools(current)) return;
+        for (const listener of this.directToolsListeners) this.notifyDirectTools(listener, current, tools);
+      },
       environment: this.options.environment,
+      workspace: this.options.workspace,
       clientVersion: this.options.clientVersion,
     });
     this.connections.set(name, connection);
@@ -394,11 +483,28 @@ export class McpManager {
    * to `listTools`: the Agent asked what was available and every server needing
    * authorization reported itself broken.
    */
-  private async openConnection(name: string): Promise<McpConnectionStatus> {
+  private async openConnection(name: string, check = false): Promise<McpConnectionStatus> {
     const definition = this.definitions.get(name);
-    if (!definition) throw new Error(`没有找到 MCP Server「${name}」。`);
-    if (this.supportsOAuth(definition)) await this.ensureCallbackServer();
-    return this.connectionFor(name).connect();
+    if (!definition || definition.disabled) throw new Error(`MCP Server「${name}」不可用。`);
+    const connection = this.connectionFor(name);
+    const pending = this.opening.get(connection);
+    if (pending) return pending;
+    if (!check && connection.status === "connected") return connection.status;
+
+    // One physical connection attempt has one outcome, regardless of how many
+    // panels, tool calls or background discovery workers joined it.
+    const attempt = (async () => {
+      if (this.supportsOAuth(definition)) await this.ensureCallbackServer();
+      if (this.connections.get(name) !== connection) return "not connected" as const;
+      const result = await (check ? connection.check() : connection.connect());
+      if (this.connections.get(name) !== connection) return "not connected" as const;
+      this.recordOutcome(name, result);
+      this.lastUsedAt.set(name, Date.now());
+      this.startIdleSweep();
+      return result;
+    })().finally(() => this.opening.delete(connection));
+    this.opening.set(connection, attempt);
+    return attempt;
   }
 
   /** Whether a definition could ever need the browser flow. */
@@ -423,7 +529,9 @@ export class McpManager {
     const failedAt = this.failedAt.get(definition.name);
     return {
       name: definition.name,
+      ...(definition.source === "builtin" ? { builtin: true } : {}),
       status,
+      protocol: connection?.protocol,
       toolCount: connection?.tools.length ?? 0,
       resourceCount: connection?.resources.length ?? 0,
       failedAgo: failedAt ? Math.round((Date.now() - failedAt) / 1000) : null,
@@ -433,18 +541,15 @@ export class McpManager {
     };
   }
 
-  async status(): Promise<McpRuntimeStatus> {
-    const servers = (await this.reload()).map((definition) => this.statusFor(definition));
-    const visible = servers.filter((server) => !server.disabled && !server.sessionDisabled);
-    return {
-      servers,
-      totalTools: visible.reduce((sum, server) => sum + server.toolCount, 0),
-      totalResources: visible.reduce((sum, server) => sum + server.resourceCount, 0),
-      connectedCount: visible.filter((server) => server.status === "connected").length,
-      disabledCount: servers.filter((server) => server.disabled).length,
-      sessionDisabledCount: servers.filter((server) => server.sessionDisabled).length,
-      state: "ready",
-    };
+  async status(load?: McpManagerOptions["loadServers"]): Promise<McpRuntimeStatus> {
+    await this.reload(load);
+    return this.currentStatus();
+  }
+
+  /** Project an action result from the definitions it just reconciled. */
+  currentStatus(): McpRuntimeStatus {
+    const servers = Array.from(this.definitions.values(), (definition) => this.statusFor(definition));
+    return { ...summarizeMcpServers(servers), state: "ready" };
   }
 
   /**
@@ -455,15 +560,23 @@ export class McpManager {
    * something the user switched off would be a surprising side effect of asking
    * a question.
    */
-  async connect(name: string): Promise<McpServerRuntimeStatus> {
-    await this.reload();
+  async connect(name: string, load?: McpManagerOptions["loadServers"]): Promise<McpServerRuntimeStatus> {
+    const startedAt = Date.now();
+    await this.reload(load);
     const definition = this.definitions.get(name);
     if (!definition) throw new Error(`没有找到 MCP Server「${name}」。`);
     if (definition.disabled) return this.statusFor(definition);
-    this.recordOutcome(name, await this.openConnection(name));
-    this.lastUsedAt.set(name, Date.now());
-    this.startIdleSweep();
-    return this.statusFor(definition);
+    const connection = this.connections.get(name);
+    const path = connection && this.opening.has(connection) ? "shared" : connection?.status === "connected" ? "live" : "cold";
+    const configurationMs = Date.now() - startedAt;
+    await this.openConnection(name, true);
+    if (this.definitions.get(name) !== definition) throw new Error(`MCP Server「${name}」的配置已更改，请重新检查。`);
+    const result = this.statusFor(definition);
+    // Measure explicit checks separately from background preconnection.
+    this.options.diagnostic?.("info", "mcp_status_checked", {
+      server: name, status: result.status, path, configurationMs, elapsedMs: Date.now() - startedAt,
+    });
+    return result;
   }
 
   /** What a failed connection said, verbatim. */
@@ -478,14 +591,16 @@ export class McpManager {
    * can come back faster than this function returns, and arming afterwards is
    * exactly how a redirect gets dropped.
    */
-  async startAuth(name: string): Promise<McpAuthStart> {
-    await this.reload();
+  async startAuth(name: string, load?: McpManagerOptions["loadServers"]): Promise<McpAuthStart> {
+    await this.reload(load);
     const definition = this.definitions.get(name);
     if (!definition) return { awaitingCallback: false, error: `没有找到 MCP Server「${name}」。` };
+    if (definition.disabled) return { awaitingCallback: false, error: `MCP Server「${name}」已停用。` };
     if (!this.supportsOAuth(definition)) {
       return { awaitingCallback: false, error: `MCP Server「${name}」不走浏览器认证。` };
     }
     await this.ensureCallbackServer();
+    if (this.definitions.get(name) !== definition) throw new Error(`MCP Server「${name}」的配置已更改，请重新认证。`);
 
     // Reuse whatever the last check already established. Reaching a server can
     // cost seconds — two round trips over a slow link is ten of them — and
@@ -520,7 +635,8 @@ export class McpManager {
     // stale connection still holds the transport that failed; the SDK will not
     // re-run authorization through it.
     await this.drop(name);
-    const outcome = await this.connectionFor(name).connect();
+    if (this.definitions.get(name) !== definition) throw new Error(`MCP Server「${name}」的配置已更改，请重新认证。`);
+    const outcome = await this.openConnection(name);
     const flow = this.flows.get(name);
     if (outcome === "connected") {
       this.flows.delete(name);
@@ -604,9 +720,11 @@ export class McpManager {
     if (!definition) throw new Error(`没有找到 MCP Server「${name}」。`);
     const connection = this.connectionFor(name);
     try {
-      this.recordOutcome(name, await connection.finishAuth(code));
+      const outcome = await connection.finishAuth(code);
+      if (this.connections.get(name) !== connection) throw new Error(`MCP Server「${name}」的配置已更改，请重新认证。`);
+      this.recordOutcome(name, outcome);
     } finally {
-      this.flows.delete(name);
+      if (this.connections.get(name) === connection) this.flows.delete(name);
     }
     return this.statusFor(definition);
   }
@@ -620,8 +738,8 @@ export class McpManager {
   }
 
   /** Forget one server's credentials and drop its connection. */
-  async logout(name: string): Promise<McpServerRuntimeStatus> {
-    await this.reload();
+  async logout(name: string, load?: McpManagerOptions["loadServers"]): Promise<McpServerRuntimeStatus> {
+    await this.reload(load);
     const definition = this.definitions.get(name);
     if (!definition) throw new Error(`没有找到 MCP Server「${name}」。`);
     this.cancelAuth(name);
@@ -709,12 +827,12 @@ export class McpManager {
     return { tools: connection.tools, status };
   }
 
-  async callTool(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, context?: McpDiagnosticContext): Promise<unknown> {
+  async callTool(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, context?: McpDiagnosticContext, validate?: ValidateArguments): Promise<unknown> {
     return diagnoseMcpCall(this.options.diagnostic, { ...this.options.diagnosticContext?.(), ...context }, server, tool, args,
-      () => this.executeTool(server, tool, args, signal));
+      () => this.executeTool(server, tool, args, signal, validate));
   }
 
-  private async executeTool(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  private async executeTool(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, validate?: ValidateArguments): Promise<unknown> {
     await this.reload();
     const definition = this.definitions.get(server);
     if (!definition) throw new Error(`没有找到 MCP Server「${server}」。`);
@@ -722,9 +840,7 @@ export class McpManager {
     if (this.sessionDisabled.has(server)) throw new Error(`MCP Server「${server}」已在当前会话停用。`);
     this.lastUsedAt.set(server, Date.now());
     this.startIdleSweep();
-    // `callTool` connects on demand, so the redirect address has to exist first
-    // for exactly the same reason as above.
-    if (this.supportsOAuth(definition)) await this.ensureCallbackServer();
+    signal?.throwIfAborted();
     // 旧工具名别名：命中直接转调，诊断里记一笔，模型不用撞墙重试。
     const resolvedTool = server === "coilcoil-browser" && Object.hasOwn(BROWSER_TOOL_ALIASES, tool)
       ? BROWSER_TOOL_ALIASES[tool]! : tool;
@@ -740,9 +856,13 @@ export class McpManager {
         throw new Error(reason ?? connection.failure ?? `MCP Server「${server}」当前${status === "needs-auth" ? "需要认证" : "连不上"}。`);
       }
     }
+    signal?.throwIfAborted();
+    // Use this connection's catalog, so validation and dispatch share one configuration
+    // read and a server change cannot slip between a separate lookup and the call.
+    const checked = validate ? validate(connection.tools.find((item) => item.name === resolvedTool), resolvedArgs) : resolvedArgs;
     this.activeCalls.set(connection, (this.activeCalls.get(connection) ?? 0) + 1);
     try {
-      return await connection.callTool(resolvedTool, resolvedArgs, signal);
+      return await connection.callTool(resolvedTool, checked, signal);
     } finally {
       const remaining = (this.activeCalls.get(connection) ?? 1) - 1;
       if (remaining > 0) this.activeCalls.set(connection, remaining);
@@ -767,22 +887,27 @@ export class McpManager {
   async warmUpConnections(): Promise<void> {
     await this.reload();
     await mapLimited(
-      this.availableDefinitions(),
+      // A built-in browser belongs to a session. Launching an unscoped
+      // process now cannot serve the session that will be created later.
+      this.availableDefinitions().filter((server) => server.source !== "builtin" || server.lifecycle === "eager"),
       CONNECT_CONCURRENCY,
       async (definition) => {
+        if (this.definitions.get(definition.name) !== definition || this.sessionDisabled.has(definition.name)) return;
         await this.connectAutomatically(definition.name);
-        this.lastUsedAt.set(definition.name, Date.now());
-        this.startIdleSweep();
       },
     );
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    this.definitions.clear();
+    this.directToolsListeners.clear();
     if (this.idleSweep) clearInterval(this.idleSweep);
     this.idleSweep = undefined;
     for (const name of [...this.flows.keys()]) this.cancelAuth(name);
-    await Promise.allSettled([...this.connections.values()].map((connection) => connection.close()));
+    const closing = [...this.connections.values()];
     this.connections.clear();
+    await Promise.allSettled(closing.map((connection) => connection.close()));
     // 共用的那个不关：别的会话还在用它，关掉就把它们的回调地址一起弄没了。自己
     // 传进来的（测试）该关还是关。
     if (this.ownsCallback) return;

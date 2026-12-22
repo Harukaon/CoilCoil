@@ -37,10 +37,10 @@ test("每个网页标签都是顶部标签条上的一个标签", () => {
   assert.equal(activeBrowserPaneTabId(state), "browser:b");
 });
 
-test("还没有网页标签时留一个占位，标签条不会空掉", () => {
+test("还没有网页时占位不会显示虚假的加载动画", () => {
   // 空掉的话右侧栏会退回「打开一个面板」的空状态，第一个网页建好又跳回来。
   const empty: BrowserStateSnapshot = { scopeId: "runtime-1", tabs: [] };
-  assert.deepEqual(browserPaneTabs(empty), [{ id: BROWSER_PLACEHOLDER_TAB_ID, label: "浏览器", loading: true, foreign: false, agent: false }]);
+  assert.deepEqual(browserPaneTabs(empty), [{ id: BROWSER_PLACEHOLDER_TAB_ID, label: "浏览器", loading: false, foreign: false, agent: false }]);
   assert.equal(activeBrowserPaneTabId(empty), BROWSER_PLACEHOLDER_TAB_ID);
 });
 

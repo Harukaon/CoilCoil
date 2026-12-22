@@ -57,8 +57,8 @@ export interface NoticeDispatcher {
    * state to the Agent. The tool result already carries what the event says.
    */
   markObserved(terminalId: string, keepMonitorId?: string): void;
-  /** Consume queued events when an already-ready monitor returns them in its tool result. */
-  take(terminalIds: readonly string[]): TerminalNoticeEvent[];
+  /** Select by subscription, since a terminal can already have a replacement monitor. */
+  takeMonitorEvents(monitorIds: readonly string[]): TerminalNoticeEvent[];
   setAgentRunning(running: boolean): void;
   /** Send whatever is held right now; used by shutdown and by tests. */
   flush(): void;
@@ -202,10 +202,11 @@ export function createNoticeDispatcher(options: NoticeDispatcherOptions): Notice
       pending = kept;
       if (pending.length === 0 && omitted === 0) clearTimer();
     },
-    take(terminalIds) {
-      const ids = new Set(terminalIds);
-      const selected = pending.filter((held) => ids.has(held.terminalId));
-      pending = pending.filter((held) => !ids.has(held.terminalId));
+    takeMonitorEvents(monitorIds) {
+      const ids = new Set(monitorIds);
+      const matches = (held: TerminalNoticeEvent) => held.monitorId !== undefined && ids.has(held.monitorId);
+      const selected = pending.filter(matches);
+      pending = pending.filter((held) => !matches(held));
       if (pending.length === 0) { clearTimer(); omitted = 0; }
       return selected;
     },

@@ -48,3 +48,4 @@ export {
   type McpResourceSummary,
   type McpToolSummary,
 } from "./connection.js";
+export { probeMcpHttp } from "./probe-http.js";

@@ -1,45 +1,69 @@
-import { Code2, Copy, Eye, FileText, FolderOpen, Image as ImageIcon, LoaderCircle, Pencil, Save, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Code2, Copy, Eye, FileText, Film, FolderOpen, Image as ImageIcon, LoaderCircle, Pencil, Save, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
+import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { FilePreviewDocument } from "../../../../shared/desktop-api";
 import { toastError, toastSuccess } from "../../ui/toast";
-import { beginEdit, editAvailability, hasExternalChange, isDirty, rebaseEdit, type EditSession } from "./fileEditing";
+import { CollapsibleCodeBlock } from "../conversation/CollapsibleCodeBlock";
+import { HtmlWidgetCard } from "../conversation/HtmlWidgetCard";
+import { isHtmlWidgetClassName } from "../conversation/htmlWidget";
+import { MermaidDiagram } from "../conversation/MermaidDiagram";
+import { markdownUrlTransform } from "../conversation/markdownFileLinks";
+import { beginEdit, editAvailability, FileEditor, hasExternalChange, isDirty, rebaseEdit } from "./fileEditing";
 import { htmlZoomFrameStyle, stepHtmlZoom } from "./htmlZoom";
 import { copyPath, revealLabel, revealPath } from "./pathActions";
+import { VideoPreview } from "./VideoPreview";
 import "./preview.css";
 import { TextArea } from "../../ui/form";
 
-export function FilePreviewPane({ preview, root, loading, error, onClose, onDirtyChange }: {
+const PREVIEW_MARKDOWN_PLUGINS = [remarkGfm];
+const PREVIEW_MARKDOWN_COMPONENTS: Components = {
+  table: ({ node: _node, ...props }) => <div className="markdown-table-scroll"><table {...props} /></div>,
+  pre: ({ node, ...props }) => {
+    const code = node?.children[0];
+    const block = <CollapsibleCodeBlock {...props} />;
+    if (code?.type !== "element" || code.tagName !== "code") return block;
+    const className = code.properties.className;
+    if (Array.isArray(className) && className.includes("language-mermaid")) {
+      const source = code.children.map((item) => item.type === "text" ? item.value : "").join("");
+      return <MermaidDiagram source={source}>{block}</MermaidDiagram>;
+    }
+    if (isHtmlWidgetClassName(className)) {
+      const source = code.children.map((item) => item.type === "text" ? item.value : "").join("");
+      return <HtmlWidgetCard source={source}>{block}</HtmlWidgetCard>;
+    }
+    return block;
+  },
+};
+
+export function FilePreviewPane({ preview, root, loading, error, onClose, editor: savedEditor, onEdit }: {
   preview?: FilePreviewDocument;
   root?: string;
   loading: boolean;
   error?: string;
   onClose: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
+  editor?: FileEditor;
+  onEdit: (editor: FileEditor) => void;
 }): React.JSX.Element {
   const [rendered, setRendered] = useState(true);
   const [htmlZoom, setHtmlZoom] = useState(100);
-  const [session, setSession] = useState<EditSession>();
-  const [saving, setSaving] = useState(false);
+  const [editor] = useState(() => savedEditor ?? new FileEditor());
+  const session = useSyncExternalStore(editor.subscribe, editor.getSession);
+  const saving = Boolean(session?.saving);
   const [discardArmed, setDiscardArmed] = useState(false);
 
   useEffect(() => {
     setRendered(true);
     setHtmlZoom(100);
-    setSession(undefined);
     setDiscardArmed(false);
   }, [preview?.id]);
 
   const dirty = isDirty(session);
-  useEffect(() => {
-    onDirtyChange?.(dirty);
-    return () => onDirtyChange?.(false);
-  }, [dirty, onDirtyChange]);
 
   const save = useCallback(async (): Promise<void> => {
-    if (!session || !preview || !root || saving) return;
-    setSaving(true);
+    if (!session || !preview || !root || saving || session !== editor.getSession()) return;
+    editor.setSession({ ...session, saving: true });
     try {
       const result = await window.coilcoil.saveProjectFile({
         root,
@@ -52,14 +76,14 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
         return;
       }
       toastSuccess(`已保存 ${preview.name}`);
-      setSession(undefined);
+      editor.setSession(undefined);
       setDiscardArmed(false);
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setSaving(false);
+      if (editor.getSession()?.saving) editor.setSession(session);
     }
-  }, [preview, root, saving, session]);
+  }, [editor, preview, root, saving, session]);
 
   const cancelEdit = (): void => {
     // Leaving edit mode throws typing away, so a dirty draft asks once — the same
@@ -68,7 +92,7 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
       setDiscardArmed(true);
       return;
     }
-    setSession(undefined);
+    editor.setSession(undefined);
     setDiscardArmed(false);
   };
 
@@ -76,7 +100,7 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
   const editing = Boolean(session);
   const outdated = hasExternalChange(session, preview);
   const canRender = !editing && (preview?.kind === "markdown" || preview?.kind === "html");
-  const embeddedPreview = !editing && !loading && !error && (preview?.kind === "pdf" || preview?.kind === "image" || (preview?.kind === "html" && rendered));
+  const embeddedPreview = !editing && !loading && !error && (preview?.kind === "pdf" || preview?.kind === "image" || preview?.kind === "video" || (preview?.kind === "html" && rendered));
   const notice = preview?.truncated || outdated;
   const kindLabel = preview?.kind === "text"
     ? "文本"
@@ -84,13 +108,13 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
       ? "Markdown"
       : preview?.kind === "image"
         ? "图片"
-        : preview?.kind.toUpperCase();
+        : preview?.kind === "video" ? "MP4 视频" : preview?.kind.toUpperCase();
 
   return (
     <section className={`inline-file-preview ${preview ? "has-document" : ""} ${notice ? "has-warning" : ""}`}>
       <header className="inline-preview-header">
         <div className="inline-preview-title">
-          {preview?.kind === "image" ? <ImageIcon size={14} /> : <FileText size={14} />}
+          {preview?.kind === "image" ? <ImageIcon size={14} /> : preview?.kind === "video" ? <Film size={14} /> : <FileText size={14} />}
           <div className="inline-preview-heading">
             <strong title={preview?.path}>{preview?.name || "文件预览"}</strong>
             {/* The name alone is not enough to act on: the path is what gets pasted
@@ -118,13 +142,16 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
           {/* Editing is a mode of its own: the preview is never typed into, and
               leaving it is either a save or an explicit discard. */}
           {preview && !editing && availability.canEdit ? (
-            <button className="inline-preview-edit" type="button" title="编辑此文件" onClick={() => setSession(beginEdit(preview))}>
+            <button className="inline-preview-edit" type="button" title="编辑此文件" onClick={() => {
+              editor.setSession(beginEdit(preview));
+              onEdit(editor);
+            }}>
               <Pencil size={12} />编辑
             </button>
           ) : null}
           {editing ? (
             <>
-              <button className="inline-preview-save" type="button" disabled={saving || !dirty} title="保存（⌘S）" onClick={() => { void save(); }}>
+              <button className="inline-preview-save" type="button" disabled={saving || !dirty || !preview} title="保存（⌘S）" onClick={() => { void save(); }}>
                 {saving ? <LoaderCircle className="spin" size={12} /> : <Save size={12} />}保存
               </button>
               <button className={`inline-preview-discard${discardArmed ? " armed" : ""}`} type="button" disabled={saving} title={discardArmed ? "再次点击放弃修改" : "退出编辑"} onClick={cancelEdit}>
@@ -140,8 +167,8 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
       {outdated && session && preview ? (
         <div className="preview-warning preview-conflict">
           <span>此文件已在磁盘上被改动（可能是 Agent 写的）。</span>
-          <button type="button" onClick={() => setSession(rebaseEdit(session, preview, false))}>用磁盘上的版本</button>
-          <button type="button" onClick={() => setSession(rebaseEdit(session, preview, true))}>保留我的修改</button>
+          <button type="button" disabled={saving} onClick={() => editor.setSession(rebaseEdit(session, preview, false))}>用磁盘上的版本</button>
+          <button type="button" disabled={saving} onClick={() => editor.setSession(rebaseEdit(session, preview, true))}>保留我的修改</button>
         </div>
       ) : null}
       <div className={`inline-preview-content ${embeddedPreview ? "embedded" : ""}`}>
@@ -154,10 +181,11 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
             spellCheck={false}
             autoFocus
             value={session.draft}
+            readOnly={saving}
             onChange={(event) => {
               const draft = event.target.value;
               setDiscardArmed(false);
-              setSession((current) => current ? { ...current, draft } : current);
+              editor.setSession({ ...session, draft });
             }}
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
@@ -169,7 +197,18 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
         ) : null}
         {!editing && !loading && !error && preview?.kind === "pdf" ? <embed className="pdf-preview" src={preview.content} type="application/pdf" /> : null}
         {!editing && !loading && !error && preview?.kind === "image" ? <div className="image-preview-shell"><img className="image-preview" src={preview.content} alt={preview.name} draggable={false} /></div> : null}
-        {!editing && !loading && !error && preview?.kind === "markdown" && rendered ? <article className="preview-markdown markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.content}</ReactMarkdown></article> : null}
+        {!editing && !loading && !error && preview?.kind === "video" ? <VideoPreview key={preview.content} src={preview.content} name={preview.name} /> : null}
+        {!editing && !loading && !error && preview?.kind === "markdown" && rendered ? (
+          <article className="preview-markdown markdown">
+            <ReactMarkdown
+              remarkPlugins={PREVIEW_MARKDOWN_PLUGINS}
+              urlTransform={markdownUrlTransform}
+              components={PREVIEW_MARKDOWN_COMPONENTS}
+            >
+              {preview.content}
+            </ReactMarkdown>
+          </article>
+        ) : null}
         {!editing && !loading && !error && preview?.kind === "html" && rendered ? <div className="html-preview-shell"><iframe
           className="html-preview"
           title={preview.name}
@@ -181,7 +220,7 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, onDirt
           srcDoc={preview.content}
           style={htmlZoomFrameStyle(htmlZoom)}
         /></div> : null}
-        {!editing && !loading && !error && preview && (preview.kind === "text" || !rendered) ? <pre className="text-preview"><code>{preview.content}</code></pre> : null}
+        {!editing && !loading && !error && preview && (preview.kind === "text" || (canRender && !rendered)) ? <pre className="text-preview"><code>{preview.content}</code></pre> : null}
       </div>
       {preview ? (
         <footer className="inline-preview-status">

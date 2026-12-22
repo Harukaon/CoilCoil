@@ -43,7 +43,7 @@ const HEADINGS: Record<OnboardingStepId, { title: React.ReactNode; lead: string 
   },
   integrations: {
     title: "接入 MCP 和 Skill",
-    lead: "扫描这台机器已有的 MCP 配置，查看 CoilCoil 发现的 Skill；导入后由 CoilCoil 自己管理。",
+    lead: "扫描这台机器已有的 MCP 配置，查看 Spark Agent 发现的 Skill；导入后由 Spark Agent 自己管理。",
   },
   permissions: {
     title: "系统权限",
@@ -51,7 +51,7 @@ const HEADINGS: Record<OnboardingStepId, { title: React.ReactNode; lead: string 
   },
   workspace: {
     title: "挂一个工作区",
-    lead: "选一个本地文件夹，CoilCoil 就在它里面干活。之后在左侧栏随时能再加，现在跳过也行。",
+    lead: "选一个本地文件夹，Spark Agent 就在它里面干活。之后在左侧栏随时能再加，现在跳过也行。",
   },
 };
 

@@ -24,6 +24,7 @@ import {
   type SubscriptionProvider,
   type ThinkingLevel,
 } from "@coilcoil/runtime-protocol";
+import { normalizeModelDisplayName } from "@coilcoil/runtime-protocol/model-catalog";
 import {
   chmodSync,
   existsSync,
@@ -81,18 +82,21 @@ export abstract class RuntimeProviderCore extends RuntimeBase {
       .getModels()
       .filter((model) => !disabledProviders.has(model.provider))
       .filter((model) => restricted.get(model.provider)?.has(model.id) ?? true)
-      .map((model) => ({
-        provider: model.provider,
-        providerName: providers.get(model.provider) ?? model.provider,
-        id: model.id,
-        name: subscriptionIds.has(model.provider) ? subscriptionModelName(model.provider, model.name || model.id) : model.name || model.id,
-        reasoning: Boolean(model.reasoning),
-        supportsImages: model.input.includes("image"),
-        supportedThinkingLevels: getSupportedThinkingLevels(model) as ThinkingLevel[],
-        contextWindow: runtimeOptions[model.provider]?.[model.id]?.contextWindow
-          ?? (typeof model.contextWindow === "number" ? model.contextWindow : undefined),
-        configured: configuredSet.has(model.provider),
-      }))
+      .map((model) => {
+        const name = normalizeModelDisplayName(model.id, model.name) || model.id;
+        return {
+          provider: model.provider,
+          providerName: providers.get(model.provider) ?? model.provider,
+          id: model.id,
+          name: subscriptionIds.has(model.provider) ? subscriptionModelName(model.provider, name) : name,
+          reasoning: Boolean(model.reasoning),
+          supportsImages: model.input.includes("image"),
+          supportedThinkingLevels: getSupportedThinkingLevels(model) as ThinkingLevel[],
+          contextWindow: runtimeOptions[model.provider]?.[model.id]?.contextWindow
+            ?? (typeof model.contextWindow === "number" ? model.contextWindow : undefined),
+          configured: configuredSet.has(model.provider),
+        };
+      })
       .sort((a, b) => {
         if (a.configured !== b.configured) return a.configured ? -1 : 1;
         const providerOrder = a.providerName.localeCompare(b.providerName);
@@ -325,7 +329,7 @@ export abstract class RuntimeProviderCore extends RuntimeBase {
       ? provider.models.map((item) => modelConfiguration(item)).filter((item): item is ModelProviderModelConfiguration => Boolean(item))
       : runtimeModels.map((model) => ({
         id: model.id,
-        name: model.name,
+        name: normalizeModelDisplayName(model.id, model.name),
         api: model.api,
         baseUrl: model.baseUrl,
         reasoning: model.reasoning,
@@ -361,6 +365,10 @@ export abstract class RuntimeProviderCore extends RuntimeBase {
           : undefined);
     const providerName = runtimeProvider?.name;
     const fallbackName = providerId === OPENAI_RESPONSES_WS_PROVIDER_ID ? OPENAI_RESPONSES_WS_PROVIDER_NAME : providerId;
+    const taskModels = [
+      ...modelRuntime.getModelsOfType("image", providerId),
+      ...modelRuntime.getModelsOfType("classifier", providerId),
+    ].map(({ id, name, type, input }) => ({ id, name, type, input: [...input] }));
     return {
       id: providerId,
       subscriptionProvider,
@@ -379,6 +387,7 @@ export abstract class RuntimeProviderCore extends RuntimeBase {
       credential: credentialConfiguration(runtimeProvider, storedApiKeyCredential),
       replaceModels: Array.isArray(provider?.models),
       models: configuredModels,
+      taskModels: taskModels.length ? taskModels : undefined,
       modelOverrides: mappedOverrides && Object.keys(mappedOverrides).length ? mappedOverrides : undefined,
       source: subscriptionProvider ? "subscription" : provider ? builtins.has(providerId) ? "override" : "custom" : "built-in",
     };

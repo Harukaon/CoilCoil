@@ -64,6 +64,49 @@ test("maps remote model capabilities to Pi models", () => {
   assert.deepEqual(catalog.fastModelIds, ["gpt-test"]);
 });
 
+test("uses the Codex defaults for missing GPT-6.3 Astra metadata and only maps fixed efforts", () => {
+  const id = "gpt-6.3-astra";
+  const catalog = mapOpenAIResponsesWsCatalog({ models: [{
+    slug: id,
+    context_window: 272000,
+    max_context_window: 872000,
+    input_modalities: ["text", "image", "audio"],
+    supported_reasoning_levels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((effort) => ({ effort })),
+    service_tiers: [{ id: "priority", name: "Fast" }],
+  }] });
+  const model = catalog.models[0]!;
+  assert.equal(model.contextWindow, 272000);
+  assert.equal(model.maxTokens, 128000);
+  assert.deepEqual(model.input, ["text", "image"]);
+  assert.deepEqual(model.thinkingLevelMap, {
+    off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
+  });
+  assert.deepEqual(catalog.fastModelIds, [id]);
+
+  const bare = mapOpenAIResponsesWsCatalog({ data: [{ id }] }).models[0]!;
+  assert.equal(bare.name, "GPT-6.3 Astra");
+  assert.equal(bare.contextWindow, 272000);
+  assert.equal(bare.maxTokens, 128000);
+  assert.deepEqual(bare.input, ["text", "image"]);
+  assert.equal(bare.reasoning, true);
+  assert.equal(bare.thinkingLevelMap?.off, null);
+  assert.equal(bare.thinkingLevelMap?.max, "max");
+});
+
+test("keeps explicit proxy limits and does not add models missing from the remote list", () => {
+  const catalog = mapOpenAIResponsesWsCatalog({ data: [{
+    id: "gpt-6.3-astra", context_window: 96000, max_output_tokens: 4096,
+    input_modalities: ["text"], supported_reasoning_levels: ["none"],
+  }, { id: "gpt-6.2-astra", visibility: "hide" }] });
+  assert.equal(catalog.models.length, 1);
+  const model = catalog.models[0]!;
+  assert.equal(model.contextWindow, 96000);
+  assert.equal(model.maxTokens, 4096);
+  assert.equal(model.reasoning, false);
+  assert.deepEqual(model.input, ["text"]);
+  assert.deepEqual(catalog.fastModelIds, []);
+});
+
 test("adapts the Pi transport without an account id or SSE fallback", () => {
   const source = `
 const CODEX_TOOL_CALL_PROVIDERS = new Set(["openai"]);

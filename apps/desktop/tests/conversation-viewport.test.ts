@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { HTML_WIDGET_GESTURE_EVENT } from "../src/renderer/src/features/conversation/htmlWidget.ts";
 import { autoFollowAfterScroll, gestureLeavesBottom } from "../src/renderer/src/hooks/useConversationViewport.ts";
 
 test("reaching the bottom always resumes following the newest message", () => {
@@ -49,4 +50,15 @@ test("a finger dragged down pulls earlier messages in and stops the follow", () 
 
 test("a pointer press is a gesture but not a departure", () => {
   assert.equal(gestureLeavesBottom({ type: "pointerdown" } as PointerEvent), false);
+});
+
+test("scrolling upward inside an embedded html-widget iframe stops auto-follow", () => {
+  assert.equal(
+    gestureLeavesBottom({ type: HTML_WIDGET_GESTURE_EVENT, detail: { leavingBottom: true } } as unknown as Event),
+    true,
+  );
+  assert.equal(
+    gestureLeavesBottom({ type: HTML_WIDGET_GESTURE_EVENT, detail: { leavingBottom: false } } as unknown as Event),
+    false,
+  );
 });

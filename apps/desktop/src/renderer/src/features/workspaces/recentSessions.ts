@@ -37,7 +37,7 @@ export function collectRecentSessions(
 ): RecentSessionEntry[] {
   return projects
     .flatMap((project) => (sessionsByProject[project.path] ?? [])
-      .filter((session) => !session.archivedAt)
+      .filter((session) => !session.archivedAt && session.role !== "chief")
       .map((session) => ({ project, session, at: Date.parse(session.updatedAt) })))
     .filter((entry) => Number.isFinite(entry.at) && entry.at > 0)
     .sort((left, right) => right.at - left.at);

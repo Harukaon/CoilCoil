@@ -124,7 +124,7 @@ export function BubbleApp(): React.JSX.Element {
   return (
     <div className="bubble-shell">
       <header className="bubble-header window-drag">
-        <button className="bubble-icon-button no-drag" type="button" title="在 CoilCoil 中打开" aria-label="在 CoilCoil 中打开" onClick={handOver}>
+        <button className="bubble-icon-button no-drag" type="button" title="在 Spark Agent 中打开" aria-label="在 Spark Agent 中打开" onClick={handOver}>
           <Maximize2 size={13} />
         </button>
         <span className="bubble-title">{snapshot?.session.title?.trim() || "快速提问"}</span>
@@ -147,7 +147,7 @@ export function BubbleApp(): React.JSX.Element {
           rows={1}
           autoFocus
           placeholder="问点什么…"
-          aria-label="向 CoilCoil 提问"
+          aria-label="向 Spark Agent 提问"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;

@@ -324,7 +324,7 @@ export abstract class RuntimeProviderSettings extends RuntimeProviderCore {
       else env[field.id] = value;
     }
 
-    if (providerId === "azure-openai-responses" && !env.AZURE_OPENAI_BASE_URL && !env.AZURE_OPENAI_RESOURCE_NAME) {
+    if (providerId === "azure" && !env.AZURE_OPENAI_BASE_URL && !env.AZURE_OPENAI_RESOURCE_NAME) {
       throw new Error("Azure OpenAI 需要填写 Endpoint / Base URL 或 Resource Name。两者至少填写一项。");
     }
 

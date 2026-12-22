@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { Model } from "@earendil-works/pi-ai";
 import { AgentDiagnosticRecorder } from "@coilcoil/diagnostics";
 import {
@@ -302,7 +303,7 @@ async function buildChildSession(options: {
     if (selected.api !== "anthropic-messages") return stream(selected, context, options);
     const purpose = options?.sessionId === created.session.sessionId ? "conversation" : "branch_summary";
     const prepared = cache.options(selected, options, purpose);
-    return cache.observe(stream(selected, context, prepared.options), prepared.pending, purpose);
+    return cache.observe(stream(prepared.model, context, prepared.options), prepared.pending, purpose);
   };
   const driver = createChildRunDriver(created.session, eventBus);
   const diagnostics = new AgentDiagnosticRecorder(diagnostic, () => ({
@@ -425,23 +426,51 @@ function isChildMeta(value: unknown): value is SubagentChildMeta {
     && (record.worktreePath === undefined || typeof record.worktreePath === "string");
 }
 
-export function readChildMeta(sessionFile: string): SubagentChildMeta | undefined {
-  let text: string;
+// The metadata normally follows the session header. Stop there even when the
+// child has since accumulated a large transcript, keeping the legacy 60-line limit.
+function* childHeaderLines(sessionFile: string): Generator<string> {
+  const fd = openSync(sessionFile, "r");
   try {
-    text = readFileSync(sessionFile, "utf8");
-  } catch {
-    return undefined;
-  }
-  for (const line of text.split("\n", 60)) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line) as { type?: string; customType?: string; data?: unknown };
-      if (entry.type === "custom" && entry.customType === SUBAGENT_META_ENTRY_TYPE && isChildMeta(entry.data)) {
-        return entry.data;
+    const buffer = Buffer.allocUnsafe(8 * 1024);
+    const decoder = new StringDecoder("utf8");
+    let partial = "";
+    let remaining = 60;
+    while (remaining > 0) {
+      const bytes = readSync(fd, buffer, 0, buffer.length, null);
+      if (!bytes) {
+        yield partial + decoder.end();
+        return;
       }
-    } catch {
-      continue;
+      const chunk = decoder.write(buffer.subarray(0, bytes));
+      let start = 0;
+      for (let end = chunk.indexOf("\n"); end >= 0; end = chunk.indexOf("\n", start)) {
+        yield partial + chunk.slice(start, end);
+        if (--remaining === 0) return;
+        partial = "";
+        start = end + 1;
+      }
+      partial += chunk.slice(start);
     }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function readChildMeta(sessionFile: string): SubagentChildMeta | undefined {
+  try {
+    for (const line of childHeaderLines(sessionFile)) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line) as { type?: string; customType?: string; data?: unknown };
+        if (entry.type === "custom" && entry.customType === SUBAGENT_META_ENTRY_TYPE && isChildMeta(entry.data)) {
+          return entry.data;
+        }
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // A child session may have disappeared since the directory was listed.
   }
   return undefined;
 }

@@ -82,6 +82,7 @@ export function cleanUserAgent(raw: string): string {
   return raw
     .replace(/\s*\S*\bElectron\/\S*/gi, "")
     .replace(/\s*\S*\bCoilCoil\/\S*/gi, "")
+    .replace(/\s*\S*\bSpark(?:\s+Agent|Agent)?\/\S*/gi, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 }

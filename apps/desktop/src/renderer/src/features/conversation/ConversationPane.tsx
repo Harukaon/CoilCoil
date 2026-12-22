@@ -67,6 +67,7 @@ export function ConversationPane({
   draft,
   draftDocument,
   draftImages,
+  draftFast,
   inputRef,
   configuration,
   selectedModel,
@@ -122,6 +123,7 @@ export function ConversationPane({
   draft: string;
   draftDocument: PromptDocument;
   draftImages: PromptImage[];
+  draftFast?: boolean;
   inputRef: RefObject<PromptEditorHandle | null>;
   configuration?: RuntimeConfiguration;
   selectedModel?: SessionSnapshot["model"];
@@ -171,6 +173,7 @@ export function ConversationPane({
   const pendingAnchorScroll = useRef<string>(undefined);
   const [selectedSubagentId, setSelectedSubagentId] = useState<string>();
   const selectedSubagent = subagents.find((activity) => activity.id === selectedSubagentId);
+  const isChief = !pendingProjectPath && activeConversation?.role === "chief";
   const conversationTitle = pendingProjectPath ? "新对话" : activeConversation?.title ?? "新建对话";
   const slashMenu = useSlashMenu({
     draft,
@@ -346,8 +349,10 @@ export function ConversationPane({
               ))}
               {running && !compactionRunning ? <div className="agent-activity"><OrbitLoader size={13} /><span className="agent-activity-line">{activityLine}</span></div> : null}
             </div>
+          ) : isChief ? (
+            <div className="empty-chat"><div className="empty-chat-mark"><span className="brand-icon" aria-hidden="true" /></div><h1>{project ? `${project.name} · 工作区总管` : "工作区总管"}</h1><p>负责统筹本工作区的所有历史对话、维护待办账本与共享记忆，并按你的要求派发或唤醒普通会话。</p></div>
           ) : (
-            <div className="empty-chat"><div className="empty-chat-mark"><span className="brand-icon" aria-hidden="true" /></div><h1>你想构建什么？</h1><p>{project ? `CoilCoil 已在 ${project.name} 中准备就绪。` : "打开项目以开始新的 Agent 会话。"}</p></div>
+            <div className="empty-chat"><div className="empty-chat-mark"><span className="brand-icon" aria-hidden="true" /></div><h1>你想构建什么？</h1><p>{project ? `Spark Agent 已在 ${project.name} 中准备就绪。` : "打开项目以开始新的 Agent 会话。"}</p></div>
           )}
         </div>
         {showScrollDown ? (
@@ -364,7 +369,11 @@ export function ConversationPane({
       <header className="conversation-header window-drag-bar">
         <WindowDragBar />
         <div className="conversation-title" title={conversationTitle}>
-          <strong>{conversationTitle}</strong>{project ? <span>{project.name}</span> : null}
+          <div className="conversation-title-row">
+            <strong>{conversationTitle}</strong>
+            {isChief ? <span className="chief-session-badge" title="工作区总管：只读查看代码、共享 MCP、记账本与记忆、按需派发与跟进普通会话">总管 · 只读调度 & 账本</span> : null}
+          </div>
+          {project ? <span>{project.name}</span> : null}
         </div>
       </header>
 
@@ -404,7 +413,7 @@ export function ConversationPane({
             configuration={configuration}
             selectedModel={selectedModel}
             thinkingLevel={snapshot?.pendingModel?.thinkingLevel ?? snapshot?.thinkingLevel ?? configuration?.thinkingLevel}
-            fast={snapshot?.fast}
+            fast={snapshot ? snapshot.fast : draftFast}
             modelMenuOpen={modelMenuOpen}
             modelChanging={modelChanging}
             onSubmit={onSubmit}

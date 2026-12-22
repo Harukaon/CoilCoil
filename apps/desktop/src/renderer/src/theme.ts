@@ -157,7 +157,7 @@ export const DARK_TONES: DarkToneDefinition[] = [
   {
     id: "ember",
     name: "暖夜",
-    description: "CoilCoil 自己的暖中性，按同一套阶梯重排。",
+    description: "Spark Agent 自己的暖中性，按同一套阶梯重排。",
     swatch: { hue: 40, saturation: 8, chrome: 9.5, content: 12.5, raised: 19, border: 18.9, muted: 60, text: 79 },
   },
 ];
@@ -199,7 +199,7 @@ export const MONO_FONTS: MonoFontDefinition[] = [
   {
     id: "sf-mono",
     name: "SF Mono",
-    description: "macOS 自带的等宽字体，CoilCoil 一直用的这一档。",
+    description: "macOS 自带的等宽字体，Spark Agent 一直用的这一档。",
     stack: `ui-monospace, "SF Mono", "SFMono-Regular", "Cascadia Code", Menlo, Consolas, ${CJK_SANS}, monospace`,
   },
   {

@@ -15,6 +15,7 @@ import {
   type ModelProviderModelConfiguration,
   type ThinkingLevel,
 } from "@coilcoil/runtime-protocol";
+import { normalizeModelDisplayName } from "@coilcoil/runtime-protocol/model-catalog";
 import {
   MASKED_CONFIGURATION_VALUE
 } from "./runtime-constants.js";
@@ -60,7 +61,7 @@ export const credentialField = (
 ): CredentialFieldDefinition => ({ id, label, input, required, placeholder, description });
 
 export const BUILTIN_CREDENTIAL_METHODS: Record<string, CredentialMethodDefinition[]> = {
-  "azure-openai-responses": [{
+  azure: [{
     id: "api-key",
     label: "Azure OpenAI API Key",
     description: "API 密钥负责认证；Azure 端点与资源名决定请求发送到哪里，两者至少填写一项。",
@@ -267,7 +268,7 @@ export function modelConfiguration(value: unknown, fallbackId?: string): ModelPr
     : undefined;
   return {
     id,
-    name: optionalString(value, "name"),
+    name: normalizeModelDisplayName(id, optionalString(value, "name")),
     api: optionalString(value, "api"),
     baseUrl: optionalString(value, "baseUrl"),
     reasoning: optionalBoolean(value, "reasoning"),

@@ -137,7 +137,7 @@ test("deleteSkill refuses a user-scoped skill outside the managed directory", as
   runtime.mcpCwd = () => root;
   runtime.getSkillConfiguration = async () => snapshot(agentDir, [entry]);
 
-  await assert.rejects(() => runtime.deleteSkill(filePath), /只能删除 CoilCoil 自维护目录中的技能/);
+  await assert.rejects(() => runtime.deleteSkill(filePath), /只能删除 Spark Agent 自维护目录中的技能/);
   assert.equal(existsSync(externalDir), true);
 });
 

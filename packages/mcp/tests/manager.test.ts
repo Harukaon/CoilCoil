@@ -11,6 +11,7 @@ import { McpManager, authorizationCode, authorizationState, coercePageId } from 
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SMOKE_SERVER = resolve(here, "../../../scripts/fixtures/mcp-smoke-server.mjs");
+const CHANGING_TOOLS_SERVER = resolve(here, "../../../scripts/fixtures/mcp-changing-tools-server.mjs");
 const STALL_SERVER = resolve(here, "../../../scripts/fixtures/mcp-stall-server.mjs");
 
 function server(overrides: Partial<McpServerConfiguration> = {}): McpServerConfiguration {
@@ -119,6 +120,45 @@ test("Agent 拿得到工具，也调得动", async (t) => {
   assert.equal(listed.status, "connected");
   const result = await mcp.callTool("smoke", "echo", { text: "hi" }) as { content: Array<{ text?: string }> };
   assert.equal(result.content[0]?.text, "MCP_ECHO:hi");
+});
+
+test("polls connected servers without tool updates and publishes a complete refreshed catalog", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { manager: mcp } = manager([server({ args: [CHANGING_TOOLS_SERVER, "--silent"], directTools: ["query", "removed", "added"] })]);
+  t.after(() => mcp.close());
+  let updated!: () => void;
+  const changed = new Promise<void>((resolve) => { updated = resolve; });
+  const unsubscribe = mcp.onDirectToolsChanged((_server, tools) => {
+    if (tools.some(({ name }) => name === "added")) updated();
+  });
+  t.after(unsubscribe);
+
+  assert.deepEqual((await mcp.serverTools("smoke")).tools.map(({ name }) => name), ["query", "removed"]);
+  await mcp.callTool("smoke", "advance", {});
+  t.mock.timers.tick(59_999);
+  assert.deepEqual((await mcp.serverTools("smoke")).tools.map(({ name }) => name), ["query", "removed"]);
+  t.mock.timers.tick(1);
+  await changed;
+  const tools = (await mcp.serverTools("smoke")).tools;
+  assert.deepEqual(tools.map(({ name }) => name), ["query", "added"]);
+  assert.deepEqual(tools[0]?.inputSchema, { type: "object", properties: { id: { type: "integer" } }, required: ["id"] });
+});
+
+test("a new direct-tools subscriber starts with the current workspace's servers", { timeout: 5000 }, async (t) => {
+  const { manager: mcp, servers } = manager([server({ directTools: true })]);
+  t.after(() => mcp.close());
+  assert.equal((await mcp.connect("smoke")).status, "connected");
+  servers[0] = server({ name: "another-workspace", directTools: true });
+  const received: string[] = [];
+  let discovered!: () => void;
+  const first = new Promise<void>((resolve) => { discovered = resolve; });
+  const unsubscribe = mcp.onDirectToolsChanged((name) => {
+    received.push(name);
+    discovered();
+  });
+  t.after(unsubscribe);
+  await first;
+  assert.deepEqual(received, ["another-workspace"]);
 });
 
 test("列 Server 这一步一个连接都不建", async (t) => {

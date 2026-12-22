@@ -68,6 +68,6 @@ export function installSessionRequestPolicy(
     if (model.api !== "anthropic-messages") return stream(model, context, configured);
     const purpose = main ? "conversation" : "branch_summary";
     const prepared = controller.options(model, configured, purpose, { diagnostics: !runtime.isUsingSubscription(model.provider) });
-    return controller.observe(stream(model, context, prepared.options), prepared.pending, purpose);
+    return controller.observe(stream(prepared.model, context, prepared.options), prepared.pending, purpose);
   };
 }

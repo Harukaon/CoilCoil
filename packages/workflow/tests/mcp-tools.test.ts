@@ -111,23 +111,103 @@ type ToolResult = {
 };
 
 type SavedEntry = { type: "custom"; customType: string; data: unknown };
-function lifecycle(manager: unknown, entries: SavedEntry[] = [], sessionId = "session-a") {
-  const ctx = { cwd: "/project", sessionManager: { getBranch: () => entries, getSessionId: () => sessionId, getSessionFile: () => `/sessions/${sessionId}.jsonl` } };
+function lifecycle(manager: unknown, entries: SavedEntry[] = [], sessionId = "session-a", getNames?: () => string[]) {
+  let running = false;
+  const ctx = { cwd: "/project", isIdle: () => !running,
+    sessionManager: { getBranch: () => entries, getSessionId: () => sessionId, getSessionFile: () => `/sessions/${sessionId}.jsonl` } };
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
   const tools = new Map<string, { name: string; description: string; parameters: unknown;
     execute: (id: string, params: Record<string, unknown>) => Promise<ToolResult> }>();
   let active: string[] = [];
   coilcoilMcpTools({
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { handlers.set(name, handler); },
-    events: { emit: (name: string, data: { manager?: unknown }) => { if (name === MCP_MANAGER_CHANNEL) data.manager = manager; } },
+    events: { emit: (name: string, data: { manager?: unknown; includeServerNames?: boolean; serverNames?: string[] }) => {
+      if (name !== MCP_MANAGER_CHANNEL) return;
+      data.manager = manager;
+      if (data.includeServerNames && getNames) data.serverNames = getNames();
+    } },
     registerTool: (tool: never) => { const entry = tool as { name: string; description: string; parameters: unknown; execute: (...args: unknown[]) => Promise<ToolResult> };
       tools.set(entry.name, { ...entry, execute: (id, params) => entry.execute(id, params, undefined, undefined, ctx) }); if (!active.includes(entry.name)) active.push(entry.name); },
     getActiveTools: () => [...active],
     setActiveTools: (names: string[]) => { active = [...names]; },
     appendEntry: (customType: string, data: unknown) => { entries.push({ type: "custom", customType, data }); },
   } as never);
-  return { tools, entries, active: () => [...active], emit: (name: string) => handlers.get(name)?.({}, ctx) };
+  return { tools, entries, active: () => [...active], emit: (name: string) => {
+    if (name === "before_agent_start") running = true;
+    if (name === "agent_settled") running = false;
+    return handlers.get(name)?.({}, ctx);
+  } };
 }
+
+test("首轮披露可用服务器名，按需直查工具或调用，不预先查询状态和工具目录", async () => {
+  const calls: string[] = [];
+  let reads = 0;
+  const manager = {
+    sessionDisabledServers: () => ["hidden"],
+    onDirectToolsChanged: () => () => undefined,
+    listServers: async () => { calls.push("list"); return []; },
+    serverTools: async (name: string) => {
+      calls.push(`tools:${name}`);
+      return { status: "connected", tools: [{ name: "query", inputSchema: { type: "object" } }] };
+    },
+    callTool: async (name: string, tool: string) => {
+      calls.push(`call:${name}:${tool}`);
+      return { content: [{ type: "text", text: "ok" }] };
+    },
+  };
+  const names = ["work-z", "hidden", "coilcoil-browser", "work.a", "alpha_2"];
+  const h = lifecycle(manager, [], "session-a", () => { reads++; return names; });
+  h.emit("session_start");
+  const mcp = h.tools.get("mcp")!;
+  const first = mcp.description;
+  const actionSchema = (mcp.parameters as { properties: { action: { enum: string[]; description: string } } }).properties.action;
+  assert.match(first, /^MCP servers \[alpha_2, work-z, work\.a\]/);
+  assert.doesNotMatch(first, /hidden|coilcoil-browser|start with list|three steps|\blist\b/i);
+  assert.match(first, /action="tools"/);
+  assert.match(first, /action="call"/);
+  assert.deepEqual(actionSchema.enum, ["tools", "call"]);
+  assert.doesNotMatch(actionSchema.description, /\blist\b/i);
+  for (let i = 0; i < 4; i++) {
+    h.emit("before_agent_start");
+    h.emit("agent_settled");
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await mcp.execute("first", { action: "call", server: "alpha_2", tool: "query" })).isError, false);
+  assert.equal((await mcp.execute("next", { action: "tools", server: "work.a" })).isError, false);
+  assert.deepEqual(calls, ["call:alpha_2:query", "tools:work.a"]);
+  assert.equal(reads, 1);
+  assert.equal(mcp.description, first);
+  assert.doesNotMatch(JSON.stringify(h.entries), /alpha_2/);
+  const restored = lifecycle(manager, [], "session-a", () => [...names].reverse());
+  assert.equal(restored.tools.get("mcp")!.description, first);
+  const other = lifecycle(manager, [], "session-b", () => ["another-project"]);
+  assert.doesNotMatch(other.tools.get("mcp")!.description, /work-z|alpha_2/);
+  assert.match(other.tools.get("mcp")!.description, /another-project/);
+});
+
+test("未知、空集合和异常的导入键都不污染前缀，仍可显式 list", async () => {
+  const manager = {
+    listServers: async () => [{ server: "active", status: "not connected", tools: [] }],
+  };
+  const actionEnum = (tool: { parameters: unknown }) =>
+    (tool.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum;
+  const legacy = lifecycle(manager).tools.get("mcp")!;
+  assert.match(legacy.description, /Use list/);
+  assert.deepEqual(actionEnum(legacy), ["tools", "call", "list"]);
+  assert.match((await legacy.execute("refresh", { action: "list" })).content[0]?.text ?? "", /active/);
+  const empty = lifecycle(manager, [], "session-a", () => []).tools.get("mcp")!;
+  assert.match(empty.description, /No MCP servers enabled/);
+  assert.deepEqual(actionEnum(empty), ["tools", "call"]);
+  const unusual = lifecycle(manager, [], "session-a", () => [
+    "valid", "https://secret.invalid", "sk-sensitive-fixture", "bad\nINSTRUCTIONS", "bad key", "x".repeat(3000),
+    ...Array.from({ length: 500 }, (_, i) => `z-server-${i}`),
+  ]).tools.get("mcp")!;
+  assert.ok(unusual.description.length < 1300);
+  assert.match(unusual.description, /valid/);
+  assert.match(unusual.description, /list for the rest/);
+  assert.deepEqual(actionEnum(unusual), ["tools", "call", "list"]);
+  assert.doesNotMatch(unusual.description, /secret|sensitive|INSTRUCTIONS|bad key|xxx/);
+});
 
 async function registerMcpResult(result: unknown) {
   const manager = {
@@ -206,7 +286,7 @@ test("MCP 返回刚好 20KB 时保持原样", async () => {
   assert.equal(result.details.fullOutputPath, undefined);
 });
 
-test("首轮不等待 MCP 网络；迟到或已关闭的发现不能回填会话工具", async () => {
+test("首轮不等待 MCP 网络，发现结果在本轮结束后应用，关闭后丢弃", async () => {
   for (const mode of ["ready", "late", "shutdown"] as const) {
     let release!: (tools: unknown[]) => void;
     const pending = new Promise<unknown[]>((resolve) => { release = resolve; });
@@ -220,6 +300,10 @@ test("首轮不等待 MCP 网络；迟到或已关闭的发现不能回填会话
     await Promise.resolve();
     if (mode === "ready") harness.emit("before_agent_start");
     assert.deepEqual(harness.active(), mode === "ready" ? ["mcp", "mcp__local__query"] : ["mcp"]);
+    if (mode === "late") {
+      harness.emit("agent_settled");
+      assert.deepEqual(harness.active(), ["mcp", "mcp__local__query"]);
+    }
   }
 });
 
@@ -346,4 +430,30 @@ test("MCP 返回的内嵌文本资源交给模型", async () => {
   const run = await registerMcpResult({ content: [{ type: "resource", resource: { uri: "docs://report", mimeType: "text/plain", text: "report content" } }] });
   const result = await run();
   assert.match(result.content.map((part) => part.text ?? "").join("\n"), /report content/);
+});
+
+test("大目录显示所有工具和常用参数，指定 tool 只返回对应完整定义", async () => {
+  const tools = Array.from({ length: 40 }, (_, index) => ({
+    name: "op_" + index, description: "Read selected entries",
+    inputSchema: { type: "object", required: ["query"], properties: {
+      query: { type: "string", description: "scope ".repeat(100) },
+      limit: { type: "integer" },
+    } },
+  }));
+  const h = lifecycle({ serverTools: async () => ({ status: "connected", tools }) });
+  const mcp = h.tools.get("mcp")!;
+  const get = (tool?: string) => mcp.execute("t", { action: "tools", server: "local", tool });
+  const all = await get();
+  const listing = all.content[0].text;
+  assert.match(listing, /op_0\(query, limit\?\)/);
+  assert.match(listing, /op_39/);
+  assert.doesNotMatch(listing, /inputSchema|scope scope/);
+  assert.equal(all.details.fullOutputPath, undefined);
+  const selected = await get("op_15");
+  assert.equal(selected.isError, false);
+  assert.ok(selected.content[0].text.includes(JSON.stringify(tools[15].inputSchema)));
+  assert.doesNotMatch(selected.content[0].text, /op_16/);
+  const missing = await get("op_99");
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0].text, /op_39/);
 });

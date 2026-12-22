@@ -114,7 +114,7 @@ export function McpDiscoveryDialog({
         <header>
           <div>
             <strong id="mcp-discovery-title"><Search size={15} />发现 MCP</strong>
-            <small>从这台机器上其它工具的配置里挑。勾中的会抄一份到 CoilCoil，之后归你自己管。</small>
+            <small>从这台机器上其它工具的配置里挑。勾中的会抄一份到 Spark Agent，之后归你自己管。</small>
           </div>
           <button type="button" aria-label="关闭" disabled={importing} onClick={onClose}><X size={15} /></button>
         </header>
@@ -143,7 +143,7 @@ export function McpDiscoveryDialog({
               );
             })}
             {servers.length ? null : (
-              <p className="mcp-discovery-empty">没有找到可以导入的 MCP。CoilCoil 只看这台机器上 Cursor、Claude、Codex、opencode、Windsurf、VS Code 的配置文件。</p>
+              <p className="mcp-discovery-empty">没有找到可以导入的 MCP。Spark Agent 只看这台机器上 Cursor、Claude、Codex、opencode、Windsurf、VS Code 的配置文件。</p>
             )}
             {result?.emptyOrigins.length ? (
               <div className="mcp-discovery-skipped">

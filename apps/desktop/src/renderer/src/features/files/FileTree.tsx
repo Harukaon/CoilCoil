@@ -7,7 +7,7 @@ import { fileManagerLabel, trashLabel } from "../../../../shared/platform-labels
 import { toastError } from "../../ui/toast";
 import { rendererPlatform } from "../../platform";
 import { quotePath, COILCOIL_PATH_TYPE } from "../composer/pathInsert";
-import { absoluteProjectPath, relativeProjectPath } from "./filePaths";
+import { absoluteProjectPath, filePreviewHint, relativeProjectPath, wantsNewFileTab } from "./filePaths";
 
 function FileContextMenu({ node, root, onOpenAsText, onTrashed }: {
   node: FileNode;
@@ -52,7 +52,7 @@ function FileTreeNode({ node, root, depth, selectedPath, onLoad, onOpen, onOpenA
   depth: number;
   selectedPath?: string;
   onLoad: (path: string) => Promise<void>;
-  onOpen: (node: FileNode) => void;
+  onOpen: (node: FileNode, newTab: boolean) => void;
   onOpenAsText: (node: FileNode) => void;
   onTrashed: (path: string) => void;
 }): React.JSX.Element {
@@ -114,7 +114,8 @@ function FileTreeNode({ node, root, depth, selectedPath, onLoad, onOpen, onOpenA
           type="button"
           draggable
           style={{ paddingLeft: 21 + depth * 13 }}
-          onClick={() => onOpen(node)}
+          title={filePreviewHint(node.path)}
+          onClick={(event) => onOpen(node, wantsNewFileTab(event))}
           onDragStart={startPathDrag}
         >
           <File size={13} /><span>{node.name}</span>
@@ -130,7 +131,7 @@ export function FileTree({ nodes, root, selectedPath, onLoad, onOpen, onOpenAsTe
   root: string;
   selectedPath?: string;
   onLoad: (path: string) => Promise<void>;
-  onOpen: (node: FileNode) => void;
+  onOpen: (node: FileNode, newTab: boolean) => void;
   onOpenAsText: (node: FileNode) => void;
   onTrashed: (path: string) => void;
 }): React.JSX.Element {

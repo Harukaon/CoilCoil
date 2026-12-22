@@ -167,6 +167,8 @@
 .mcp-json-editor {
   height: 100%;
 }
+.mcp-json-completions { display: flex; min-height: 28px; max-height: 90px; gap: 4px; flex-wrap: wrap; overflow: auto; }
+.mcp-json-completions > button { align-self: start; }
 .mcp-json-editor[aria-invalid="true"] {
   border-color: var(--c-red-border);
   background: hsl(var(--th) var(--ts) var(--l-988));
@@ -453,6 +455,7 @@ textarea.provider-oauth-input:focus { border-color: hsl(var(--th) var(--ts) var(
 .mcp-status-dot.disabled { background: hsl(var(--th) var(--ts) var(--l-543)); box-shadow: inset 0 0 0 1px hsl(var(--th) var(--ts) var(--l-443)); }
 .mcp-status-dot.not-connected, .mcp-status-dot.unknown { background: hsl(var(--th) var(--ts) var(--l-655)); }
 .mcp-server-list > p, .settings-loading { margin: 10px 4px; color: hsl(var(--th) var(--ts) var(--l-563)); font-size: 10px; line-height: 1.5; }
+.mcp-server-list > .mcp-status-error { color: var(--c-red-solid); overflow-wrap: anywhere; }
 .mcp-list-hint { margin: 8px 4px 4px !important; color: hsl(var(--th) var(--ts) var(--l-529)); font-size: 9px; line-height: 1.45; }
 .settings-loading { display: flex; align-items: center; gap: 6px; }
 .mcp-editor { min-width: 0; min-height: 0; overflow: auto; }
@@ -472,7 +475,7 @@ textarea.provider-oauth-input:focus { border-color: hsl(var(--th) var(--ts) var(
 /* 「检查状态」这一次按下的答案，只属于这一次；平时那行标签不说连没连。 */
 .mcp-runtime-card .mcp-check-result { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .mcp-runtime-card .mcp-check-result.ok { color: var(--c-green-solid); }
-.mcp-runtime-card .mcp-check-result.failed { color: var(--c-red-solid); }
+.mcp-runtime-card .mcp-check-result.failed { color: var(--c-red-solid); white-space: normal; overflow-wrap: anywhere; }
 .danger-icon-button { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border-radius: var(--radius-lg); color: var(--c-red-muted); background: var(--c-red-subtle); cursor: pointer; }
 .checkbox-setting { display: flex; min-height: 34px; align-items: center; align-self: end; gap: 8px; }
 .mcp-source-note { margin: 0; padding: 9px 10px; border-radius: var(--radius-xl); color: var(--c-amber-text); background: var(--c-amber-subtle); font-size: 10px; line-height: 1.5; }
@@ -979,3 +982,20 @@ input.remote-check-input { margin-top: 3px; }
   transition: color 120ms ease, background 120ms ease;
 }
 .settings-sidebar-replay:hover { color: hsl(var(--th) var(--ts) var(--l-198)); background: hsl(var(--th) var(--ts) var(--l-888)); }
+
+.subagent-settings-message { display: flex; align-items: center; gap: 12px; margin: 22px 26px; font-size: 12px; overflow-wrap: anywhere; }
+.subagent-settings { display: grid; height: 100%; max-width: 940px; grid-template-rows: auto minmax(0, 1fr); padding: 18px 26px 0; container-type: inline-size; }
+.subagent-settings-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid hsl(var(--th) var(--ts) var(--l-882)); }
+.subagent-settings-toolbar strong { margin-right: auto; font-size: 12px; font-weight: 600; }
+.subagent-settings-list { overflow: auto; padding-bottom: 22px; }
+.subagent-settings-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 40%); align-items: center; gap: 20px; padding: 14px 0; border-bottom: 1px solid hsl(var(--th) var(--ts) var(--l-918)); }
+.subagent-settings-info { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.subagent-settings-info > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.subagent-settings-info strong { font-size: 12px; font-weight: 600; }
+.subagent-settings-info span { margin: 0 4px; padding: 2px 6px; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-406)); background: hsl(var(--th) var(--ts) var(--l-925)); font-size: 10px; }
+.subagent-settings-info button { display: grid; width: 24px; height: 24px; place-items: center; padding: 0; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-457)); background: transparent; cursor: pointer; }
+.subagent-settings-info button:hover { background: hsl(var(--th) var(--ts) var(--l-925)); }
+.subagent-settings-info small, .subagent-settings-list p { color: hsl(var(--th) var(--ts) var(--l-489)); font-size: 11px; line-height: 1.6; }
+@container (max-width: 480px) {
+  .subagent-settings-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}

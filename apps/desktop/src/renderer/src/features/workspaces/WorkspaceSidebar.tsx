@@ -26,7 +26,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { ProjectSelection, SessionSummary } from "@coilcoil/runtime-protocol";
+import type { ProjectSelection, SessionRole, SessionSummary } from "@coilcoil/runtime-protocol";
 import { primaryModifierLabel } from "../../../../shared/platform-labels";
 import { OrbitLoader } from "../../ui/loaders";
 import { WindowDragBar } from "../../ui/WindowDragBar";
@@ -274,6 +274,7 @@ export function WorkspaceSidebar({
   activeProject,
   activeSessionId,
   activeSessionPath,
+  activeSessionRole,
   sessionsByProject,
   sessionActivity,
   expandedProjects,
@@ -285,6 +286,7 @@ export function WorkspaceSidebar({
   claudeCodeAvailability,
   onOpenProject,
   onToggleProject,
+  onOpenWorkspaceChief,
   onShowMoreSessions,
   onOpenConversation,
   onArchiveConversation,
@@ -310,6 +312,7 @@ export function WorkspaceSidebar({
   activeProject: ProjectSelection | null;
   activeSessionId?: string;
   activeSessionPath?: string;
+  activeSessionRole?: SessionRole;
   sessionsByProject: Record<string, SessionSummary[]>;
   sessionActivity: Record<string, SessionActivityState>;
   expandedProjects: Set<string>;
@@ -321,6 +324,7 @@ export function WorkspaceSidebar({
   claudeCodeAvailability?: ClaudeCodeAvailability;
   onOpenProject: () => void;
   onToggleProject: (path: string) => void;
+  onOpenWorkspaceChief?: (project: ProjectSelection) => void;
   onShowMoreSessions: (path: string, limit: number) => void;
   onOpenConversation: (project: ProjectSelection, session: SessionSummary) => void;
   onArchiveConversation: (project: ProjectSelection, session: SessionSummary) => void;
@@ -511,12 +515,14 @@ export function WorkspaceSidebar({
       const collapsedLimit = collapsedSessionLimit();
       const visibleLimit = Math.max(collapsedLimit, expandedSessionLimits[project.path] ?? collapsedLimit);
       const { rows: visibleSessions, hiddenCount, plainTotal } = visibleProjectSessions(allSessions, visibleLimit);
+      const chiefActive = project.path === activeProject?.path && activeSessionRole === "chief";
+      const hasPinnedWorkers = allSessions.some((session) => session.role !== "chief" && session.pinned);
       return (
         <div className={`project-tree ${project.path === activeProject?.path ? "active" : ""}`} key={project.path}>
           <ContextMenu.Root>
             <ContextMenu.Trigger asChild>
               <div
-                className={`project-row ${draggingPath === project.path ? "dragging" : ""} ${dropTargetPath === project.path ? "drop-target" : ""}`}
+                className={`project-row ${chiefActive ? "chief-active" : ""} ${draggingPath === project.path ? "dragging" : ""} ${dropTargetPath === project.path ? "drop-target" : ""}`}
                 draggable={reorderable(project)}
                 onDragStart={(event) => {
                   if (!reorderable(project)) return;
@@ -542,9 +548,25 @@ export function WorkspaceSidebar({
                 }}
                 onDragEnd={() => { setDraggingPath(undefined); setDropTargetPath(undefined); }}
               >
-                <button className="project-toggle" type="button" aria-expanded={expanded} onClick={() => onToggleProject(project.path)}>
+                <button
+                  className="project-toggle"
+                  type="button"
+                  aria-label={expanded ? `收起 ${project.name}` : `展开 ${project.name}`}
+                  aria-expanded={expanded}
+                  title={expanded ? "收起对话列表" : "展开对话列表"}
+                  onClick={() => onToggleProject(project.path)}
+                >
                   <span className="project-leading"><Folder className="project-folder-icon" size={15} strokeWidth={1.7} />{expanded ? <ChevronDown className="project-hover-icon" size={14} /> : <ChevronRight className="project-hover-icon" size={14} />}</span>
+                </button>
+                <button
+                  className={`project-chief-trigger ${chiefActive ? "active" : ""}`}
+                  type="button"
+                  title={`打开「${project.name}」工作区总管`}
+                  aria-current={chiefActive ? "page" : undefined}
+                  onClick={() => (onOpenWorkspaceChief ? onOpenWorkspaceChief(project) : onToggleProject(project.path))}
+                >
                   <span className="project-name">{project.name}</span>
+                  {chiefActive ? <span className="project-chief-pill">总管</span> : null}
                   {workspaceActivityText ? (
                     // 运行中是一个转圈，读完了是一个静止的绿点。原来两种状态共用
                     // 一个绿点加呼吸动画，扫过去分不出「还在跑」和「跑完了没看」
@@ -563,6 +585,17 @@ export function WorkspaceSidebar({
             </ContextMenu.Trigger>
             <ContextMenu.Portal>
               <ContextMenu.Content className="conversation-context-menu" collisionPadding={8}>
+                {onOpenWorkspaceChief ? (
+                  <>
+                    <ContextMenu.Item
+                      className="conversation-context-item"
+                      onSelect={() => onOpenWorkspaceChief(project)}
+                    >
+                      <span>打开工作区总管</span>
+                    </ContextMenu.Item>
+                    <ContextMenu.Separator className="conversation-context-separator" />
+                  </>
+                ) : null}
                 <ContextMenu.Item
                   className="conversation-context-item"
                   disabled={project.kind === "home"}
@@ -667,7 +700,7 @@ export function WorkspaceSidebar({
               {/* 置顶的对话搬到顶上去了，所以「一条都没有」现在得按剩下的算。全被
                   置顶的工作区展开是空的，那就说清楚它们去哪了，别让人以为丢了。 */}
               {!plainTotal ? (
-                <p className="empty-conversations">{allSessions.length ? "对话都在上面的置顶区" : "暂无对话"}</p>
+                <p className="empty-conversations">{hasPinnedWorkers ? "对话都在上面的置顶区" : "暂无对话"}</p>
               ) : null}
             </div>
           </div>
@@ -731,7 +764,7 @@ export function WorkspaceSidebar({
         </section> : null}
         {sectionOrder.map((name) => <Fragment key={name}>{name === "recent" ? recentSection : projectsSection}</Fragment>)}
       </section>
-      <div className="sidebar-footer"><div className="brand-mark"><span className="brand-icon" aria-hidden="true" /></div><div className="brand-copy"><strong>CoilCoil</strong><span>{modelLabel}</span></div><button className="icon-button" type="button" aria-label="设置" onClick={onOpenSettings}><Settings size={17} strokeWidth={1.7} /></button></div>
+      <div className="sidebar-footer"><div className="brand-mark"><span className="brand-icon" aria-hidden="true" /></div><div className="brand-copy"><strong>Spark Agent</strong><span>{modelLabel}</span></div><button className="icon-button" type="button" aria-label="设置" onClick={onOpenSettings}><Settings size={17} strokeWidth={1.7} /></button></div>
       {/* 必须排在所有会话/项目按钮之后：它是整个左侧栏顶部的最终 drag 声明。外层
           .app-sidebar-control 在 AppView 里排得更后，所以左上角开关仍然可点击。 */}
       <div className="sidebar-drag window-drag-bar"><WindowDragBar className="sidebar-drag-region" /></div>

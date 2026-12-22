@@ -2,9 +2,17 @@ import { BrainCircuit, Files, FileText, GitBranch, Globe2, Terminal } from "luci
 import { useCallback, useMemo, useState } from "react";
 import type { FileNode } from "@coilcoil/runtime-protocol";
 import type { LucideIcon } from "lucide-react";
+import { isDirty, type FileEditor } from "../files/fileEditing";
+import { fileTabPath, previewFileNode } from "../files/filePaths";
 
 export type InspectorTabKind = "files" | "browser" | "runtime" | "git" | "terminal" | "file";
 export type InspectorTabId = string;
+
+export interface FileTabOptions {
+  newTab?: boolean;
+  forceText?: boolean;
+  editor?: FileEditor;
+}
 
 export interface InspectorTabDefinition {
   id: InspectorTabId;
@@ -12,6 +20,10 @@ export interface InspectorTabDefinition {
   label: string;
   icon: LucideIcon;
   path?: string;
+  /** Only the workspace's temporary file tab may be reused by a plain click. */
+  preview?: boolean;
+  editor?: FileEditor;
+  forceText?: boolean;
   /**
    * The shell a terminal tab shows.
    *
@@ -53,10 +65,6 @@ export function terminalInspectorTabId(sessionId: string): string {
   return `terminal:${sessionId}`;
 }
 
-function fileName(path: string): string {
-  return path.replaceAll("\\", "/").split("/").filter(Boolean).at(-1) ?? path;
-}
-
 function selectedFileForTab(tab: InspectorTabDefinition | undefined): string | undefined {
   return tab?.kind === "file" ? tab.path : undefined;
 }
@@ -64,9 +72,29 @@ function selectedFileForTab(tab: InspectorTabDefinition | undefined): string | u
 export function openWorkspaceInspectorTab(
   state: WorkspaceInspectorState,
   tab: InspectorTabDefinition,
+  options: FileTabOptions = {},
 ): WorkspaceInspectorState {
+  const existing = state.tabs.find((item) => item.id === tab.id);
+  let tabs = state.tabs;
+  if (tab.kind === "file") {
+    // Modifier clicks pin the target, including an already-open preview.
+    // Selecting an existing file never consumes another file's preview slot.
+    if (existing && !options.newTab && !options.editor && options.forceText === undefined) {
+      return selectWorkspaceInspectorTab(state, existing.id);
+    }
+    const file = {
+      ...(existing ?? tab),
+      preview: !options.newTab && !options.editor && (!existing || existing.preview === true),
+      editor: options.editor ?? existing?.editor,
+      forceText: options.forceText ?? existing?.forceText,
+    };
+    const target = existing ?? (file.preview ? tabs.find((item) => item.kind === "file" && item.preview) : undefined);
+    tabs = target ? tabs.map((item) => item === target ? file : item) : [...tabs, file];
+  } else if (!existing) {
+    tabs = [...tabs, tab];
+  }
   return {
-    tabs: state.tabs.some((item) => item.id === tab.id) ? state.tabs : [...state.tabs, tab],
+    tabs,
     activeTabId: tab.id,
     selectedFilePath: selectedFileForTab(tab),
     rightOpen: true,
@@ -91,6 +119,8 @@ export function closeWorkspaceInspectorTab(
   state: WorkspaceInspectorState,
   id: InspectorTabId,
 ): WorkspaceInspectorState {
+  const closing = state.tabs.find((item) => item.id === id);
+  if (!closing || isDirty(closing.editor?.getSession())) return state;
   const tabs = state.tabs.filter((item) => item.id !== id);
   const activeTabId = state.activeTabId === id
     ? tabs.at(-1)?.id
@@ -138,7 +168,7 @@ export function removeWorkspaceInspectorPath(
   const belongsToPath = (value?: string): boolean => Boolean(
     value && (value === path || value.startsWith(`${path}/`) || value.startsWith(`${path}\\`)),
   );
-  const tabs = state.tabs.filter((tab) => tab.kind !== "file" || !belongsToPath(tab.path));
+  const tabs = state.tabs.filter((tab) => tab.kind !== "file" || !belongsToPath(tab.path) || isDirty(tab.editor?.getSession()));
   const activeTabId = state.activeTabId && tabs.some((tab) => tab.id === state.activeTabId)
     ? state.activeTabId
     : tabs.at(-1)?.id;
@@ -162,8 +192,8 @@ export function useWorkspaceInspector(workspacePath?: string): {
   openGitTab(): void;
   openTerminalTab(sessionId: string): void;
   rebindTerminalTab(tabId: InspectorTabId, sessionId: string): void;
-  openFileTab(node: FileNode): void;
-  openFilePath(path: string): void;
+  openFileTab(node: FileNode, options?: FileTabOptions): void;
+  openFilePath(path: string, newTab?: boolean): void;
   openOption(id: InspectorTabId): void;
   selectTab(id: InspectorTabId): void;
   closeTab(id: InspectorTabId): void;
@@ -175,8 +205,8 @@ export function useWorkspaceInspector(workspacePath?: string): {
   const update = useCallback((change: (current: WorkspaceInspectorState) => WorkspaceInspectorState): void => {
     setStates((current) => updateWorkspaceInspectorState(current, workspaceKey, change));
   }, [workspaceKey]);
-  const openTab = useCallback((tab: InspectorTabDefinition): void => {
-    update((current) => openWorkspaceInspectorTab(current, tab));
+  const openTab = useCallback((tab: InspectorTabDefinition, options?: FileTabOptions): void => {
+    update((current) => openWorkspaceInspectorTab(current, tab, options));
   }, [update]);
   const openFilesTab = useCallback(() => openTab({ id: "files", kind: "files", label: "文件", icon: Files }), [openTab]);
   const openBrowserTab = useCallback(() => openTab({ id: "browser", kind: "browser", label: "浏览器", icon: Globe2 }), [openTab]);
@@ -189,18 +219,13 @@ export function useWorkspaceInspector(workspacePath?: string): {
     icon: Terminal,
     terminalId: sessionId,
   }), [openTab]);
-  const openFileTab = useCallback((node: FileNode) => openTab({
-    id: fileInspectorTabId(node.path),
-    kind: "file",
-    label: node.name,
-    icon: FileText,
-    path: node.path,
-  }), [openTab]);
-  const openFilePath = useCallback((path: string) => openFileTab({
-    name: fileName(path),
-    path,
-    kind: "file",
-  }), [openFileTab]);
+  const openFileTab = useCallback((node: FileNode, options?: FileTabOptions) => {
+    const path = fileTabPath(workspacePath, node.path);
+    openTab({ id: fileInspectorTabId(path), kind: "file", label: node.name, icon: FileText, path }, options);
+  }, [openTab, workspacePath]);
+  const openFilePath = useCallback((path: string, newTab = false) => {
+    openFileTab(previewFileNode(path), { newTab });
+  }, [openFileTab]);
   // 终端 is deliberately absent: a terminal tab is bound to a shell, and the
   // shell has to be spawned before the tab exists. Its caller opens it.
   const openOption = useCallback((id: InspectorTabId): void => {

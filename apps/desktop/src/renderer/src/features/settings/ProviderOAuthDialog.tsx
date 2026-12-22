@@ -45,9 +45,9 @@ export function ProviderOAuthDialog({
   }, [url]);
 
   const description = useMemo(() => {
-    if (state.status === "succeeded") return `${state.providerName} 的订阅凭据已经保存到 CoilCoil 私有运行时。`;
+    if (state.status === "succeeded") return `${state.providerName} 的订阅凭据已经保存到 Spark Agent 私有运行时。`;
     if (state.status === "failed") return state.error ?? state.message ?? "授权流程没有完成。";
-    return state.message ?? `CoilCoil 正在为 ${state.providerName} 完成订阅授权。`;
+    return state.message ?? `Spark Agent 正在为 ${state.providerName} 完成订阅授权。`;
   }, [state]);
 
   const submit = async (promptId: string, answer: string): Promise<void> => {

@@ -7,6 +7,10 @@ interface SubmissionState {
   project: ProjectSelection | null;
   pendingProjectPath?: string;
   pendingAgentMode: AgentMode;
+  draftRuntimeId?: string;
+  draftRuntimeError?: string;
+  draftRuntimeBusy?: boolean;
+  draftFast?: boolean;
   startingSession: boolean;
   loading: boolean;
   modelConfigured: boolean;
@@ -59,6 +63,11 @@ export function createPromptSubmissionHandler(state: SubmissionState, effects: S
       if (state.configuration) effects.setSettingsOpen(true);
       return;
     }
+    if (state.pendingProjectPath === project.path && (state.draftRuntimeError || state.draftRuntimeBusy)) {
+      effects.openRuntimeTab();
+      effects.error(state.draftRuntimeError ?? "正在准备新对话的运行时，请稍候再发送。");
+      return;
+    }
     if (images.length && !state.selectedModel?.supportsImages) {
       effects.error("当前模型不支持图片输入，请切换到支持图片的模型。");
       return;
@@ -79,6 +88,7 @@ export function createPromptSubmissionHandler(state: SubmissionState, effects: S
         effects.setStartingSession(true);
         const created = await effects.request<SessionSnapshot>({
           type: "create_session", cwd: project.path, agentMode: state.pendingAgentMode,
+          draftRuntimeId: state.draftRuntimeId, fast: state.draftFast,
           model: state.selectedModel && state.configuration ? {
             provider: state.selectedModel.provider, modelId: state.selectedModel.id, thinkingLevel: state.configuration.thinkingLevel,
           } : undefined,

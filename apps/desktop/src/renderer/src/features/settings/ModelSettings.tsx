@@ -18,6 +18,7 @@ import type {
   SubscriptionProvider,
   ThinkingLevel,
 } from "@coilcoil/runtime-protocol";
+import { normalizeModelDisplayName } from "@coilcoil/runtime-protocol/model-catalog";
 import { toastError, toastSuccess } from "../../ui/toast";
 import {
   fetchBuiltinProviderModels,
@@ -147,11 +148,12 @@ function blankModel(): EditableModel {
 }
 
 function modelFromUpstream(option: UpstreamModelOption, meta: ModelCatalogMeta): EditableModel {
+  if (option.llamaCpp) return toEditableModel(option.llamaCpp.model);
   const base = blankModel();
   return {
     ...base,
     id: option.id,
-    name: meta.name || option.name || option.id,
+    name: normalizeModelDisplayName(option.id, option.name?.trim() || meta.name) ?? option.id,
     reasoning: meta.reasoning ?? base.reasoning,
     // A catalogue that states the effort words is the only reliable source for
     // which thinking levels this model actually accepts.
@@ -313,7 +315,7 @@ function ProviderCredentialEditor({
       {configuration.oauth ? <div className={`provider-oauth-action ${oauthConfigured ? "configured" : ""}`}>
         <div>
           <strong>{configuration.oauth.label}</strong>
-          <span>{oauthConfigured ? "当前使用订阅凭据" : "由 CoilCoil 打开浏览器并保存授权凭据"}</span>
+          <span>{oauthConfigured ? "当前使用订阅凭据" : "由 Spark Agent 打开浏览器并保存授权凭据"}</span>
         </div>
         {oauthConfigured
           ? <button type="button" disabled={oauthBusy} onClick={onOAuthLogout}><LogOut size={13} />退出登录</button>
@@ -481,16 +483,16 @@ function OpenAIResponsesWsEditor({ runtimeId, onSaved, onReload }: {
 
   return <form className="ui-form openai-responses-ws-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <header className="provider-editor-heading">
-      <div><span className="provider-source-tag">CoilCoil 自有 Pi 扩展</span><strong>OpenAI Response (WS)</strong><small>面向兼容 OpenAI Codex Responses WebSocket 的服务；支持普通代理 API Key，不要求 ChatGPT accountId，并保持持久 WebSocket。</small></div>
+      <div><span className="provider-source-tag">Spark Agent 自有 Pi 扩展</span><strong>OpenAI Response (WS)</strong><small>面向兼容 OpenAI Codex Responses WebSocket 的服务；支持普通代理 API Key，不要求 ChatGPT accountId，并保持持久 WebSocket。</small></div>
       <button className="primary-button" type="submit" disabled={saving}>{saving ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}保存并连接</button>
     </header>
-    <div className="provider-native-summary"><strong>由 CoilCoil 扩展独立注册</strong><p>内部标识为 <code>openai-responses-ws</code>，不会覆盖已有服务商或 Pi 内置的 <code>openai-codex-responses</code>。模型目录从服务端的 <code>/v1/models?client_version=pi</code> 自动读取。</p></div>
+    <div className="provider-native-summary"><strong>由 Spark Agent 扩展独立注册</strong><p>内部标识为 <code>openai-responses-ws</code>，不会覆盖已有服务商或 Pi 内置的 <code>openai-codex-responses</code>。模型目录从服务端的 <code>/v1/models?client_version=pi</code> 自动读取。</p></div>
     <div className="settings-grid">
       <Field>服务地址（Base URL）<TextField value={baseUrl} placeholder="http://127.0.0.1:8317" onChange={(event) => setBaseUrl(event.target.value)} /></Field>
       <Field>API Key<span className="secret-input"><KeyRound size={13} /><TextField className="secret-input-field" type="password" value={apiKey} autoComplete="off" placeholder={configuration?.apiKeyConfigured ? "已配置；留空即可保留" : "粘贴 API Key"} onChange={(event) => setApiKey(event.target.value)} /></span></Field>
     </div>
     <Field className="checkbox-setting"><Checkbox tone="system" checked={fast} onChange={(event) => setFast(event.target.checked)} />启用 Fast / priority mode（仅支持该能力的模型生效）</Field>
-    <footer className="ui-form-footer"><span>{configuration?.configPath}</span><span className="provider-runtime-note">配置仅保存于 CoilCoil 私有运行时。</span></footer>
+    <footer className="ui-form-footer"><span>{configuration?.configPath}</span><span className="provider-runtime-note">配置仅保存于 Spark Agent 私有运行时。</span></footer>
   </form>;
 }
 
@@ -827,7 +829,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
     return key || undefined;
   };
 
-  const fetchUpstreamModels = async (): Promise<void> => {
+  const fetchUpstreamModels = async (catalog?: "llama.cpp"): Promise<void> => {
     if (!draft) return;
     if (!isBuiltinProvider && !draft.baseUrl?.trim()) {
       toastError("请先填写 Base URL，再拉取上游模型。");
@@ -850,6 +852,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
             apiKey: draftApiKey(),
             headers,
             provider: selectedId,
+            catalog,
           },
         }, runtimeId);
         models = result.models;
@@ -882,7 +885,17 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
       toastSuccess("所选模型都已在当前目录中，无需更改。");
       return;
     }
-    setDraft((current) => current ? { ...current, replaceModels: true, models: compact.length ? compact : [blankModel()] } : current);
+    const llamaModel = selected.find((item) => item.llamaCpp)?.llamaCpp?.model;
+    setDraft((current) => current ? {
+      ...current,
+      ...(llamaModel ? { api: llamaModel.api, baseUrl: llamaModel.baseUrl } : {}),
+      replaceModels: true,
+      models: compact.length ? compact : [blankModel()],
+    } : current);
+    if (llamaModel && !selectedProvider?.apiKeyConfigured && !draftApiKey() && !draft.apiKeyReference) {
+      // Pi requires a credential to select an OpenAI-compatible local provider.
+      updateCredentialValue("key", "local");
+    }
     setModelAdvanced((current) => ({ ...current, ...initialAdvancedText(added.filter((model) => !current[model.uid])) }));
     if (!testModelId || !compact.some((model) => model.id === testModelId)) {
       setTestModelId(compact.find((model) => model.id.trim())?.id ?? "");
@@ -968,7 +981,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
         </section> : null)}
       </aside>
       <section className="provider-editor">
-        {!draft && !loading ? <div className="provider-editor-empty"><CircleDot size={22} /><strong>选择或添加一个服务商</strong><p>所有配置都会写入 CoilCoil 私有运行时的 <code>models.json</code>，不会读取或修改用户的本地 Agent 目录。</p></div> : null}
+        {!draft && !loading ? <div className="provider-editor-empty"><CircleDot size={22} /><strong>选择或添加一个服务商</strong><p>所有配置都会写入 Spark Agent 私有运行时的 <code>models.json</code>，不会读取或修改用户的本地 Agent 目录。</p></div> : null}
         {draft?.id === "openai-responses-ws" ? <OpenAIResponsesWsEditor runtimeId={runtimeId} onSaved={onSaved} onReload={(next) => load("openai-responses-ws", next)} /> : draft ? <form className="ui-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <header className="provider-editor-heading">
             <div>
@@ -1018,6 +1031,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
               return { ...current, replaceModels: true, models: current.models.length ? current.models : [blankModel()] };
             })}>自定义目录</button></div></header>
             <div className="provider-model-toolbar provider-model-toolbar-top">
+              {!isBuiltinProvider ? <button className="secondary-button" type="button" disabled={fetchingModels || saving} onClick={() => void fetchUpstreamModels("llama.cpp")}>发现 llama.cpp 模型</button> : null}
               <button className="secondary-button" type="button" disabled={fetchingModels || saving} onClick={() => void fetchUpstreamModels()}>{fetchingModels ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}{fetchingModels ? "正在拉取…" : isBuiltinProvider ? "获取最新模型" : "拉取上游模型列表"}</button>
               {draft.replaceModels && draft.models.length > 1 ? <Field className="provider-model-search">
                 <Search size={14} />
@@ -1025,6 +1039,13 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
                 {modelQuery ? <button type="button" aria-label="清除搜索" onClick={() => setModelQuery("")}><X size={13} /></button> : null}
               </Field> : null}
             </div>
+            {selectedProvider?.taskModels?.length ? <details className="provider-native-summary">
+              <summary>生图与分类模型（{selectedProvider.taskModels.length}）</summary>
+              <p>{selectedProvider.apiKeyConfigured && !selectedProvider.disabled ? "可以在对话中让 Agent 生图或分类，并指定下方模型。" : "启用服务商并配置凭据后即可在对话中调用。"}</p>
+              <ul>{selectedProvider.taskModels.map((model) => <li key={`${model.type}:${model.id}`}>
+                <code>{model.id}</code> · {model.type === "image" ? "生图" : "分类"}{model.input.includes("image") ? " · 支持图片输入" : ""}
+              </li>)}</ul>
+            </details> : null}
             {draft.replaceModels ? <>
               <div className="provider-model-list">{visibleModels.map(({ model, index }) => <ProviderModelCard key={model.uid} model={model} index={index} apiOptions={protocolOptions} advanced={modelAdvanced[model.uid] ?? { thinkingLevelMap: "{}", samplingParams: "{}", headers: "{}", compat: "{}", costTiers: "[]" }} expanded={expandedModels.has(model.uid)} onToggle={() => setExpandedModels((current) => { const next = new Set(current); if (next.has(model.uid)) next.delete(model.uid); else next.add(model.uid); return next; })} onChange={(next) => updateModel(model.uid, next)} onAdvancedChange={(next) => setModelAdvanced((current) => ({ ...current, [model.uid]: next }))} onRemove={() => { setDraft((current) => current ? { ...current, models: current.models.filter((item) => item.uid !== model.uid) } : current); setModelAdvanced((current) => { const { [model.uid]: _removed, ...rest } = current; return rest; }); }} />)}</div>
               {draft.models.length && !visibleModels.length ? <p className="provider-model-empty">没有匹配「{modelQuery}」的模型。</p> : null}
@@ -1038,7 +1059,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
             <div className="settings-grid"><Field>模型<Select value={testModelId} options={defaultModels.map((model) => ({ value: model.id, label: model.name || model.id, detail: model.id }))} ariaLabel="要测试的模型" placeholder="请选择模型" onChange={(modelId) => { setTestModelId(modelId); const selected = defaultModels.find((model) => model.id === modelId); const levels: ThinkingLevel[] = selected ? modelThinkingLevels(selected, configuration, draft.id) : ["off"]; setThinkingLevel((current) => levels.includes(current) ? current : levels[0]); }} searchable /></Field><Field>Thinking<Select value={thinkingLevel} options={thinkingOptions} ariaLabel="测试 Thinking 强度" onChange={(value) => setThinkingLevel(value as ThinkingLevel)} disabled={thinkingOptions.length <= 1} /></Field></div>
             <div className="provider-default-actions"><button className="secondary-button" type="button" disabled={saving || testing || !testModelId} onClick={() => void testConnection()}>{testing ? <LoaderCircle className="spin" size={15} /> : <Zap size={15} />}{testing ? "测试中…" : "测试此模型"}</button></div>
           </section> : null}
-          <footer className="ui-form-footer"><span>{snapshot?.configPath}</span><span className="provider-runtime-note">内置协议、模型覆盖和凭据都在 CoilCoil 私有运行时中处理。</span></footer>
+          <footer className="ui-form-footer"><span>{snapshot?.configPath}</span><span className="provider-runtime-note">内置协议、模型覆盖和凭据都在 Spark Agent 私有运行时中处理。</span></footer>
         </form> : null}
       </section>
     </div>

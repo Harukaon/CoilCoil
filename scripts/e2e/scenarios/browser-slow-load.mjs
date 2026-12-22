@@ -1,8 +1,12 @@
 export const description = "网页主体已显示、只是图片等资源超过 10 秒还没下完：打开和导航都不报超时失败";
 
-export async function run({ ui, site, check }) {
+export async function run({ page, ui, site, check, paths }) {
   await ui.newConversation("projA");
   await ui.send([{ tool: "browser", args: { action: "call", tool: "open", args: { url: site.url("slow-load.html") } } }, { echo: true }], "慢页面");
+  check("页面主体可用时慢图片不阻塞标签或元素选择", await page.evaluate(async (cwd) => {
+    const id = (await window.coilcoil.request({ type: "list_sessions", cwd }))[0].id;
+    return (await window.coilcoil.getBrowserState(id)).tabs.some((tab) => tab.title === "slow-load" && !tab.loading);
+  }, paths.projA));
   let echo = await ui.lastEcho();
   check("打开慢资源页面：报已打开并给句柄，不报失败", echo.includes("已打开") && echo.includes("btab-1") && !echo.includes("打开失败"), echo.slice(0, 200));
   check("打开后回执里已经有页面内容", echo.includes("Slow but ready"), echo.slice(0, 300));

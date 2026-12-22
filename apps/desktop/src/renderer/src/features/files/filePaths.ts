@@ -1,4 +1,21 @@
 import type { FileNode } from "@coilcoil/runtime-protocol";
+import { rendererPlatform } from "../../platform";
+
+export function filePreviewHint(path: string): string {
+  const key = rendererPlatform() === "darwin" ? "⌘" : "Ctrl";
+  return `${path}\n单击替换临时预览，${key} + 单击在独立标签页打开`;
+}
+
+export function wantsNewFileTab(event: Pick<MouseEvent, "ctrlKey" | "metaKey">): boolean {
+  return event.ctrlKey || event.metaKey;
+}
+
+/** Match absolute transcript links to the tree's project-relative paths. */
+export function fileTabPath(root: string | undefined, value: string): string {
+  if (!root) return value;
+  const path = relativeProjectPath(root, value).replace(/^(?:\.[\\/])+/, "");
+  return root.includes("\\") ? path.replaceAll("/", "\\") : path;
+}
 
 export function absoluteProjectPath(root: string, value: string): string {
   if (/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(value)) return value;

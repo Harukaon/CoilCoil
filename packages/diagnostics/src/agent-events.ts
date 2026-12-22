@@ -94,9 +94,13 @@ export class AgentDiagnosticRecorder {
     } else if (event.type === "entry_appended" && object(event.entry) && event.entry.type === "custom"
       && event.entry.customType === "coilcoil-response-metrics" && object(event.entry.data)) {
       const metrics = event.entry.data;
-      this.write("info", "model", "response_timing", Object.fromEntries(
-        ["firstTokenMs", "averageTokensPerSecond", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalMs", "turnDurationMs", "timestamp"]
-          .map((key) => [key, number(metrics[key])])));
+      this.write("info", "model", "response_timing", {
+        ...Object.fromEntries(
+          ["firstTokenMs", "generationStartMs", "averageTokensPerSecond", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalMs", "turnDurationMs", "timestamp"]
+            .map((key) => [key, number(metrics[key])]),
+        ),
+        ...(metrics.hiddenReasoning === true ? { hiddenReasoning: true } : {}),
+      });
     } else if (event.type === "tool_execution_start") {
       const id = String(event.toolCallId);
       const attempt = this.newAttempt(String(event.toolName), event.args);

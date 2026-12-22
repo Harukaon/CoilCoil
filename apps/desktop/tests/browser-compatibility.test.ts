@@ -30,6 +30,7 @@ test(`browser runtime source files stay within the ${MAX_LINES}-line architectur
     "apps/desktop/src/main/browser-runtime.ts",
     "apps/desktop/src/main/browser-cdp-bridge.ts",
     "apps/desktop/src/main/browser-cdp-commands.ts",
+    "apps/desktop/src/main/browser-tab-power.ts",
     "apps/desktop/src/main/browser-runtime-types.ts",
     "scripts/chrome-devtools-mcp/intercept-network-request.js",
   ]) {
@@ -39,8 +40,9 @@ test(`browser runtime source files stay within the ${MAX_LINES}-line architectur
 });
 
 test("the pinned Chrome DevTools MCP carries CoilCoil lifecycle fixes", async () => {
-  const [handler, pages, snapshot, network, interception, tools, performance, response, lighthouse] = await Promise.all([
+  const [handler, mcpPage, pages, snapshot, network, interception, tools, performance, response, lighthouse] = await Promise.all([
     read("node_modules/chrome-devtools-mcp/build/src/ToolHandler.js"),
+    read("node_modules/chrome-devtools-mcp/build/src/McpPage.js"),
     read("node_modules/chrome-devtools-mcp/build/src/tools/pages.js"),
     read("node_modules/chrome-devtools-mcp/build/src/tools/snapshot.js"),
     read("node_modules/chrome-devtools-mcp/build/src/tools/network.js"),
@@ -51,7 +53,16 @@ test("the pinned Chrome DevTools MCP carries CoilCoil lifecycle fixes", async ()
     read("node_modules/chrome-devtools-mcp/build/src/tools/lighthouse.js"),
   ]);
   assert.match(handler, /discovery tools must survive a stale selected page/);
+  assert.match(handler, /CLOSE_FROZEN_TAB/);
+  assert.match(mcpPage, /COILCOIL: lazy DevTools universe/);
+  assert.match(mcpPage, /async ensureDevToolsUniverse\(\)/);
+  assert.match(response, /await this\.#page\.ensureDevToolsUniverse\(\)/);
+  assert.match(response, /CLOSE_FROZEN_TAB/);
   assert.match(pages, /PAGE_RELOAD_FAILED/);
+  const context = await read("node_modules/chrome-devtools-mcp/build/src/McpContext.js");
+  assert.match(pages, /closePage\(request.params.pageId, request.params.agentOnly\)/);
+  assert.match(context, /coilcoilOwner === 'agent'/);
+  assert.match(context, /agentOnly && !agentPage/);
   assert.doesNotMatch(pages, /appendResponseLine\(`Unable to reload/);
   assert.match(snapshot, /union\(\[zod\.string\(\), zod\.array/);
   assert.match(network, /NO_NETWORK_REQUEST/);

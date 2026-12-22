@@ -65,15 +65,22 @@ function fakeTab(id: string, extra: Record<string, unknown> = {}): BrowserTab {
 }
 
 function fakeHost(tabs: BrowserTab[], blank?: BrowserTab) {
+  const foreground: boolean[] = [];
+  const completed: string[] = [];
   const noted: string[] = [];
   const selected: string[] = [];
   const created: BrowserTab[] = [];
   const host = {
     browserVersion: () => ({ product: "Chrome/test", protocolVersion: "1.3" }),
     onAgentCommand: () => undefined,
-    noteAgentUse: (tab: BrowserTab) => { noted.push(tab.id); },
+    onAgentBlankAdopted: (_tab: BrowserTab, activate: boolean) => foreground.push(activate),
+    noteAgentUse: (tab: BrowserTab, created?: boolean) => {
+      noted.push(tab.id);
+      if (created) completed.push(tab.id);
+    },
     selectTab: (id: string) => { selected.push(id); },
-    createTab: async (_url: string | undefined, _activate: boolean, scopeId: string) => {
+    createTab: async (_url: string | undefined, activate: boolean, scopeId: string) => {
+      foreground.push(activate);
       const tab = fakeTab(`new${created.length + 1}`, { owner: "agent", scopeId });
       created.push(tab);
       tabs.push(tab);
@@ -82,7 +89,7 @@ function fakeHost(tabs: BrowserTab[], blank?: BrowserTab) {
     blankPlaceholder: () => blank?.implicit && blank.phase === "ready" && blank.userInputAt === undefined ? blank : undefined,
     cdpTabs: () => tabs,
     tabById: (id: string) => tabs.find((tab) => tab.id === id),
-    guestOf: () => ({ executeJavaScript: async () => true, isLoading: () => false, getURL: () => "about:blank", loadURL: async () => undefined, debugger: { sendCommand: async () => ({ product: "Chrome/test" }) } }),
+    guestOf: () => ({ isDestroyed: () => false, executeJavaScript: async () => true, isLoading: () => false, getURL: () => "about:blank", loadURL: async () => undefined, debugger: { sendCommand: async () => ({ product: "Chrome/test" }) } }),
     anyReadyTab: () => undefined,
     ensureActiveTab: async () => {
       const tab = fakeTab("implicit", { owner: "agent", implicit: true });
@@ -90,7 +97,7 @@ function fakeHost(tabs: BrowserTab[], blank?: BrowserTab) {
       return tab;
     },
   } as unknown as BrowserCdpHost;
-  return { bridge: new BrowserCdpBridge(host) as unknown as BridgeInternals, noted, selected, created };
+  return { bridge: new BrowserCdpBridge(host) as unknown as BridgeInternals, foreground, completed, noted, selected, created };
 }
 
 function fakeClient(sessions: Array<[string, { tabSessionId: string; pageSessionId: string; pageAttached: boolean }]> = []) {
@@ -104,6 +111,8 @@ test("Agent 开新页（Target.createTarget）：算它在操作，只开空页�
   const f = fakeHost([]);
   const result = await f.bridge.executeRootCommand(fakeClient(), "Target.createTarget", { url: "about:blank" });
   assert.deepEqual(result, { targetId: f.created[0].pageTargetId });
+  assert.deepEqual(f.foreground, [true]);
+  assert.deepEqual(f.completed, [f.created[0].id]);
   assert.deepEqual(f.noted, [f.created[0].id]);
 });
 
@@ -112,6 +121,8 @@ test("Agent 开新页时复用了垫着的空白页：一样算它在操作", as
   const f = fakeHost([blank], blank);
   await f.bridge.executeRootCommand(fakeClient(), "Target.createTarget", { url: "https://example.com/" });
   assert.deepEqual(f.noted, ["blank"]);
+  assert.deepEqual(f.foreground, [true]);
+  assert.deepEqual(f.completed, ["blank"]);
   assert.equal(f.created.length, 0, "没有另开一张");
 });
 
@@ -152,4 +163,89 @@ test("a user-touched automatic blank is not adopted or stripped of its user owne
   assert.equal(f.created.length, 1);
   assert.equal(blank.owner, "user");
   assert.equal(blank.userInputAt, 123);
+});
+
+test("background target creation never raises the browser inspector", async () => {
+  const f = fakeHost([]);
+  await f.bridge.executeRootCommand(fakeClient(), "Target.createTarget", { url: "about:blank", background: true });
+  assert.deepEqual(f.foreground, [false]);
+  assert.equal(f.created.length, 1);
+});
+
+test("page commands bracket tab wake state and append frozen-tab guidance when unresponsive", async () => {
+  const lifecycle: string[] = [];
+  const tab = fakeTab("stuck", { unresponsive: true });
+  const host = {
+    noteAgentUse: () => undefined,
+    noteAgentPointer: () => undefined,
+    attachDebugger: () => undefined,
+    cdpTabs: () => [tab],
+    tabById: (id: string) => (id === tab.id ? tab : undefined),
+    beginTabCommand: (_t: BrowserTab, method: string) => { lifecycle.push(`begin:${method}`); return true; },
+    endTabCommand: () => { lifecycle.push("end"); },
+    pageDrags: {
+      setAgentIntercepts: () => undefined,
+      agentMouse: async () => false,
+      agentKey: async () => false,
+      relayToAgent: () => false,
+    },
+    guestOf: () => ({
+      isDestroyed: () => false,
+      getURL: () => "https://example.com/",
+      debugger: {
+        sendCommand: async () => { throw new Error("CDP command failed"); },
+      },
+    }),
+  } as unknown as BrowserCdpHost;
+  const bridge = new BrowserCdpBridge(host) as unknown as BridgeInternals;
+  const client = fakeClient([["stuck", { tabSessionId: "tab-s", pageSessionId: "page-s", pageAttached: true }]]);
+  await assert.rejects(
+    () => bridge.executeCdp(client, { id: 1, method: "Runtime.evaluate", params: { expression: "1+1" }, sessionId: "page-s" }),
+    /CLOSE_FROZEN_TAB/,
+  );
+  assert.deepEqual(lifecycle, ["begin:Runtime.evaluate", "end"]);
+});
+
+test("OOPIF child sessions and root-command fallback both bracket wake state and hint on frozen tabs", async () => {
+  const lifecycle: string[] = [];
+  const tab = fakeTab("oopif", { unresponsive: true });
+  const host = {
+    noteAgentUse: () => undefined,
+    noteAgentPointer: () => undefined,
+    attachDebugger: () => undefined,
+    cdpTabs: () => [tab],
+    tabById: (id: string) => (id === tab.id ? tab : undefined),
+    ensureActiveTab: async () => tab,
+    beginTabCommand: async (_t: BrowserTab, method: string) => { lifecycle.push(`begin:${method}`); return true; },
+    endTabCommand: () => { lifecycle.push("end"); },
+    pageDrags: {
+      setAgentIntercepts: () => undefined,
+      agentMouse: async () => false,
+      agentKey: async () => false,
+      relayToAgent: () => false,
+    },
+    guestOf: () => ({
+      isDestroyed: () => false,
+      getURL: () => "https://example.com/",
+      debugger: {
+        on: () => undefined,
+        sendCommand: async () => { throw new Error("iframe eval failed"); },
+      },
+    }),
+  } as unknown as BrowserCdpHost;
+  const bridge = new BrowserCdpBridge(host) as unknown as BridgeInternals;
+  const client = fakeClient([["oopif", { tabSessionId: "tab-o", pageSessionId: "page-o", pageAttached: true }]]);
+  client.childSessions.set("child-session-1", tab.id);
+
+  // OOPIF child session command must still wake the owning tab and release in finally.
+  await assert.rejects(
+    () => bridge.executeCdp(client, { id: 1, method: "Runtime.evaluate", params: { expression: "1+1" }, sessionId: "child-session-1" }),
+    /CLOSE_FROZEN_TAB/,
+  );
+  // Root-command fallback to ensureActiveTab must also wake the tab and attach frozen hint.
+  await assert.rejects(
+    () => bridge.executeRootCommand(client, "Runtime.evaluate", { expression: "1+1" }),
+    /CLOSE_FROZEN_TAB/,
+  );
+  assert.deepEqual(lifecycle, ["begin:Runtime.evaluate", "end", "begin:Runtime.evaluate", "end"]);
 });

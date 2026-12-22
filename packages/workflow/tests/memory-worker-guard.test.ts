@@ -312,3 +312,39 @@ test("a refused read names the paths that are allowed, so one retry can succeed"
   assert.ok(result.reason.includes(await realpath(harness.sessionFile)), result.reason);
   assert.match(result.reason, /不要填所在目录/);
 });
+
+test("memory session reads retain evidence and line offsets without replaying duplicate metadata", async (t) => {
+  const h = await createGuardHarness(t);
+  const result = h.handlers.get("tool_result")![0];
+  const raw = [
+    { type: "message", id: "a", message: { role: "user", content: [{ type: "text", text: "remember this" }] } },
+    { type: "message", id: "b", parentId: "a", message: { role: "assistant", content: [
+      { type: "thinking", thinking: "hidden".repeat(500) },
+      { type: "toolCall", id: "c", name: "read", arguments: { path: "source" } },
+    ] } },
+    { type: "message", id: "d", message: { role: "toolResult", toolCallId: "c", toolName: "read",
+      content: [{ type: "text", text: "evidence" }], details: { duplicate: "evidence".repeat(500) }, isError: false } },
+    { type: "custom", customType: "provider", data: "metadata".repeat(500) },
+    { type: "message", message: { role: "system", content: "instructions".repeat(500) } },
+  ].map((entry) => JSON.stringify(entry)).join("\n") + '\n{"partial"\n\n[Showing lines 1-6 of 300. Use offset=7 to continue.]';
+  const read = async (path: string, limit?: number, text = raw) => {
+    const input = { path, limit };
+    assert.equal(await h.call(event("read", input), h.context), undefined);
+    return result({ toolName: "read", input, content: [{ type: "text", text }], isError: false }, h.context);
+  };
+  const text = (await read(h.sessionFile)).content[0].text;
+  const lines = text.split("\n");
+  assert.equal(lines.length, raw.split("\n").length);
+  assert.equal(JSON.parse(lines[0]).message.content[0].text, "remember this");
+  assert.equal(JSON.parse(lines[1]).message.content[1].arguments.path, "source");
+  assert.equal(JSON.parse(lines[2]).message.toolCallId, "c");
+  assert.equal(JSON.parse(lines[2]).message.isError, false);
+  assert.equal(text.match(/evidence/g)?.length, 1);
+  assert.doesNotMatch(text, /hidden|metadata|instructions/);
+  assert.deepEqual(lines.slice(5), raw.split("\n").slice(5));
+  assert.equal(await read(h.sessionFile, 1), undefined);
+  assert.equal(await read(h.memoryFile), undefined);
+  const large = (await read(h.sessionFile, 3, "[Line 9 is 64KB, exceeds 50KB limit. Use bash: sed -n '9p' file]")).content[0].text;
+  assert.match(large, /9.*grep/);
+  assert.doesNotMatch(large, /bash/);
+});

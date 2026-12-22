@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const AUDIT_ENTRY_TYPE = "coilcoil-tool-purpose-audit";
+const AUDIT_PROJECTION_REQUEST = "coilcoil:audit-projection:v1";
 const SCHEMA_MARKER = Symbol.for("coilcoil-workflow.tool-purpose-field");
 const PURPOSE_REGISTRY = Symbol.for("coilcoil-workflow.tool-purpose-registry");
 const PURPOSE_SCOPE = Symbol.for("coilcoil-workflow.tool-purpose-scope");
@@ -337,9 +338,24 @@ function auditEnabled(): boolean {
   return state instanceof Map ? state.get("*") !== false : true;
 }
 
+/** Summary requests bypass Pi's before_provider_request hooks. Ask this session
+ * for just its schema transform without broadcasting the transcript. */
+export function requestAuditProjection(events: ExtensionAPI["events"]): ((payload: unknown) => void) | undefined {
+  const request: { project?: (payload: unknown) => void } = {};
+  events.emit(AUDIT_PROJECTION_REQUEST, request);
+  return request.project;
+}
+
 export default function auditPolicyExtension(pi: ExtensionAPI): void {
   const fieldsByTool = new Map<string, string>();
   const warnedTools = new Set<string>();
+  const unsubscribe = pi.events.on(AUDIT_PROJECTION_REQUEST, (request) => {
+    if (!isRecord(request)) return;
+    request.project = (payload: unknown) => {
+      if (auditEnabled()) patchProviderPayload(payload, fieldsByTool);
+    };
+  });
+  pi.on("session_shutdown", () => unsubscribe());
 
   const patchAllToolSchemas = (): string[] => {
     const failed: string[] = [];

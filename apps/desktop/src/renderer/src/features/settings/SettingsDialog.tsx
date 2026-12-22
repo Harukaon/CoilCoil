@@ -1,15 +1,13 @@
-import { Activity, ArrowLeft, ClipboardPaste, Compass, FileJson, Keyboard, LoaderCircle, LogOut, Network, Palette, Plus, Power, RefreshCw, Settings, Smartphone, Sparkles, Trash2 } from "lucide-react";
+import { Activity, ArrowLeft, Bot, ClipboardPaste, Compass, FileJson, Keyboard, LoaderCircle, LogOut, Network, Palette, Plus, Power, RefreshCw, Settings, Smartphone, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent } from "react";
 import type {
   McpConfigurationSnapshot,
   McpActionResult,
-  McpRuntimeStatus,
   McpServerConfiguration,
-  McpServerRuntimeStatus,
   RuntimeConfiguration,
 } from "@coilcoil/runtime-protocol";
-import { parseMcpServerSnippets } from "@coilcoil/runtime-protocol";
+import { MCP_STATELESS_PROTOCOL, parseMcpServerSnippets } from "@coilcoil/runtime-protocol";
 import { Select, type SelectOption } from "../../ui/Select";
 import { toastError, toastSuccess } from "../../ui/toast";
 import { mcpEnablementClass, mcpEnablementLabel, mcpMountBadge, isMountedMcpServer, mcpOriginLabel } from "../runtime/mcpPolicy";
@@ -21,10 +19,10 @@ import {
   mcpAuthFlowFailed,
   mcpAuthFlowFromStart,
   mcpAuthFlowStarted,
-  mcpAuthFlowSucceeded,
+  mcpAuthFlowFinished,
   type McpAuthFlowState,
-  failureNeedsReauthorization,
 } from "./mcpAuthPresentation";
+import { createMcpStatusRequests, initialMcpStatus, mcpStatusForRow } from "./mcpStatusRequests";
 import { McpDiscoveryDialog } from "./McpDiscoveryDialog";
 import { McpJsonEditor } from "./McpJsonEditor";
 import { useMobileRemote } from "../../hooks/useMobileRemote";
@@ -32,13 +30,14 @@ import { platformComputerLabel, rendererPlatform } from "../../platform";
 import { RemoteSettings } from "./RemoteSettings";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { SkillSettings } from "./SkillSettings";
+import { SubagentSettings } from "./SubagentSettings";
 import "./settings.css";
 import { Checkbox, Field, TextArea, TextField } from "../../ui/form";
 
 /** Keep in step with the sidebar width in mobile.css. */
 const SETTINGS_MOBILE_SIDEBAR_WIDTH = 220;
 
-type SettingsSection = "models" | "mcp" | "skills" | "shortcuts" | "remote" | "appearance";
+type SettingsSection = "models" | "subagents" | "mcp" | "skills" | "shortcuts" | "remote" | "appearance";
 const MASKED_SECRET_VALUE = "••••••";
 const SETTINGS_SIDEBAR_WIDTH_KEY = "coilcoil.settings-sidebar-width";
 const DEFAULT_SETTINGS_SIDEBAR_WIDTH = 220;
@@ -109,7 +108,7 @@ function parseStringMap(value: string, label: string, original: Record<string, s
   ]));
 }
 
-function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cwd?: string; reloadKey?: number }): React.JSX.Element {
+function McpSettings({ runtimeId, cwd, jsonOpen, closeJson }: { runtimeId?: string; cwd?: string; jsonOpen: boolean; closeJson: () => void }): React.JSX.Element {
   const [configuration, setConfiguration] = useState<McpConfigurationSnapshot>();
   const [selectedName, setSelectedName] = useState<string>();
   const [draft, setDraft] = useState<McpServerConfiguration>(blankMcpServer);
@@ -125,19 +124,23 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
   const [originalHeaders, setOriginalHeaders] = useState<Record<string, string>>({});
   const [directToolsText, setDirectToolsText] = useState("");
   const [excludeToolsText, setExcludeToolsText] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [statusLoading, setStatusLoading] = useState(false);
+  const [view, setView] = useState(initialMcpStatus);
+  const [requests] = useState(() => createMcpStatusRequests(window.coilcoil.request, cwd, runtimeId, setView));
+  const { loading, refreshing, status: runtimeStatus } = view;
   const [saving, setSaving] = useState(false);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [checkResult, setCheckResult] = useState<{ server: string; ok: boolean; text: string }>();
-  const [togglingEnabled, setTogglingEnabled] = useState(false);
+  const [pendingAuth, setPendingAuth] = useState<string>();
+  const [loggingOut, setLoggingOut] = useState(false);
+  const actionBusy = loggingOut || Boolean(pendingAuth);
+  const checking = Boolean(selectedName && view.checking.has(selectedName));
+  const [checkResult, setCheckResult] = useState<{ server: string; ok: boolean; text: string; needsAuth?: boolean }>();
+  const [toggling, setToggling] = useState<string>();
   const [removeArmed, setRemoveArmed] = useState(false);
   const [listRemoveArmed, setListRemoveArmed] = useState<string>();
-  const [runtimeStatus, setRuntimeStatus] = useState<McpRuntimeStatus>();
   const [authFlow, setAuthFlow] = useState<McpAuthFlowState>();
-  const editVersionRef = useRef(0);
-  const loadVersionRef = useRef(0);
+  const active = useRef(false);
+  const selection = useRef<string | undefined>(undefined);
+  const probeVersion = useRef(0);
+  const startingAuth = useRef<string | undefined>(undefined);
 
   /**
    * Fill the form from a pasted configuration.
@@ -159,6 +162,7 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
       ...current,
       name: snippet.name ?? current.name,
       transport: snippet.transport,
+      protocol: snippet.protocol,
       command: snippet.transport === "stdio" ? snippet.command ?? "" : undefined,
       url: snippet.transport === "http" ? snippet.url ?? "" : undefined,
       cwd: snippet.cwd,
@@ -185,26 +189,31 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
    * is shown verbatim rather than summarised into another vague sentence.
    */
   const probeConnection = async (): Promise<void> => {
+    const version = ++probeVersion.current;
     setProbing(true);
     setProbeResult(undefined);
     try {
       const headers = parseStringMap(headersText, "请求头", originalHeaders);
-      const result = await window.coilcoil.testMcpConnection({ url: draft.url ?? "", headers });
+      const result = await window.coilcoil.testMcpConnection({ url: draft.url ?? "", headers, protocol: draft.protocol });
+      if (version !== probeVersion.current) return;
       if (!result.ok) {
         setProbeResult(`连接失败：${result.error}`);
         return;
       }
       const healthy = result.status >= 200 && result.status < 300;
-      setProbeResult(`HTTP ${result.status} ${result.statusText}${healthy ? "" : " · 服务器拒绝了这次握手"}${result.body ? `\n${result.body}` : ""}`);
+      setProbeResult(`HTTP ${result.status} ${result.statusText}${result.protocol ? ` · MCP ${result.protocol}` : ""}${healthy ? "" : " · 服务器拒绝了这次握手"}${result.body ? `\n${result.body}` : ""}`);
     } catch (caught) {
-      setProbeResult(caught instanceof Error ? caught.message : String(caught));
+      if (version === probeVersion.current) setProbeResult(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setProbing(false);
+      if (version === probeVersion.current) setProbing(false);
     }
   };
 
-  const selectServer = (server?: McpServerConfiguration, userInitiated = false): void => {
-    if (userInitiated) editVersionRef.current += 1;
+  const selectServer = (server?: McpServerConfiguration): void => {
+    requests.deferAuth();
+    selection.current = server?.name;
+    probeVersion.current++;
+    setProbing(false);
     const next = server ? { ...server, args: [...server.args], env: { ...server.env }, headers: { ...server.headers } } : blankMcpServer();
     setSelectedName(server?.name);
     setDraft(next);
@@ -221,50 +230,36 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
     setListRemoveArmed(undefined);
   };
 
-  /**
-   * Ask the runtime for live status, with or without a runtimeId.
-   *
-   * Settings opened from the home screen has no conversation to name, and this
-   * used to bail out on that alone — leaving every status blank and every action
-   * greyed out. The runtime already falls back to the last session it served, so
-   * the request is sent either way and its own error is what gets reported.
-   */
-  const loadStatus = async (surfaceError = false): Promise<void> => {
-    setStatusLoading(true);
-    try {
-      setRuntimeStatus(await window.coilcoil.request<McpRuntimeStatus>({ type: "get_mcp_status" }, runtimeId));
-    } catch (caught) {
-      setRuntimeStatus(undefined);
-      if (surfaceError) toastError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setStatusLoading(false);
-    }
+  const showConfiguration = (next: McpConfigurationSnapshot): void => {
+    setConfiguration(next);
+    selectServer(next.servers.find((server) => server.name === selection.current) ?? next.servers[0]);
   };
 
   const load = async (): Promise<void> => {
-    const loadVersion = ++loadVersionRef.current;
-    const editVersion = editVersionRef.current;
-    setLoading(true);
-    try {
-      const next = await window.coilcoil.request<McpConfigurationSnapshot>({ type: "get_mcp_configuration", cwd }, runtimeId);
-      if (loadVersion !== loadVersionRef.current) return;
-      setConfiguration(next);
-      if (editVersion === editVersionRef.current) {
-        const selected = next.servers.find((server) => server.name === selectedName) ?? next.servers[0];
-        selectServer(selected);
-      }
-    } catch (caught) {
-      if (loadVersion !== loadVersionRef.current) return;
-      toastError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      if (loadVersion === loadVersionRef.current) setLoading(false);
-    }
+    const next = await requests.load();
+    if (next && active.current) showConfiguration(next);
   };
 
   useEffect(() => {
-    void load();
-    void loadStatus();
-  }, [cwd, runtimeId, reloadKey]);
+    active.current = true;
+    // StrictMode and fast navigation can discard the first mount before any RPC is needed.
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void load(); });
+    return () => {
+      cancelled = true;
+      active.current = false;
+      requests.invalidate();
+    };
+  }, [requests]);
+
+  useEffect(() => {
+    if (jsonOpen || discoveryOpen) requests.deferAuth();
+  }, [jsonOpen, discoveryOpen, requests]);
+
+  const afterEdit = (): void => {
+    setCheckResult(undefined);
+    void requests.refresh(true);
+  };
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -286,19 +281,21 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
         excludeTools: excludeToolsText.split("\n").map((item) => item.trim()).filter(Boolean),
       };
       const next = await window.coilcoil.request<McpConfigurationSnapshot>({ type: "save_mcp_server", server, previousName: selectedName, cwd }, runtimeId);
+      if (!active.current) return;
       setConfiguration(next);
-      selectServer(next.servers.find((item) => item.name === server.name));
-      void loadStatus();
+      if (selection.current === selectedName) selectServer(next.servers.find((item) => item.name === server.name));
+      afterEdit();
       toastSuccess("已保存 MCP 服务器。");
     } catch (caught) {
-      toastError(caught instanceof Error ? caught.message : String(caught));
+      if (active.current) toastError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSaving(false);
     }
   };
 
   const applyActionResult = (result: McpActionResult): void => {
-    if (result.status) setRuntimeStatus(result.status);
+    if (!active.current) return;
+    if (result.status) requests.applyStatus(result.status);
     const detailsError = typeof result.details?.error === "string" ? result.details.error : undefined;
     if (detailsError) {
       toastError(typeof result.details?.message === "string" ? result.details.message : detailsError);
@@ -307,25 +304,11 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
     toastSuccess(result.text || "MCP 扩展已完成操作。");
   };
 
-  const actionErrorMessage = (result: McpActionResult): string | undefined => {
-    const error = typeof result.details?.error === "string" ? result.details.error : undefined;
-    if (!error) return undefined;
-    return typeof result.details?.message === "string" ? result.details.message : error;
-  };
-
-  /**
-   * Reconnect with the credential that was just saved.
-   *
-   * A token nobody connects with looks to the user exactly like a failed
-   * login, so this runs on both completion paths and never blocks them.
-   */
-  const connectAfterAuth = async (server: string): Promise<void> => {
-    try {
-      const result = await window.coilcoil.request<McpActionResult>({ type: "connect_mcp_server", name: server }, runtimeId);
-      if (result.status) setRuntimeStatus(result.status);
-    } catch {
-      // The status refresh below reports whatever the connection settles on.
-    }
+  // Both callback paths exchange the code and reconnect inside the runtime.
+  const finishAuth = (server: string, result: McpActionResult): void => {
+    if (!active.current) return;
+    if (result.status) requests.applyStatus(result.status);
+    setAuthFlow((current) => current?.server === server ? mcpAuthFlowFinished(current, result) : current);
   };
 
   /**
@@ -339,12 +322,16 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
    * captured and the token exchange is done.
    */
   const runAuth = async (server: string): Promise<void> => {
+    startingAuth.current = server;
+    requests.deferAuth();
+    setCheckResult(undefined);
     const started = mcpAuthFlowStarted(server);
     setAuthFlow(started);
-    setActionBusy(true);
+    setPendingAuth(server);
     try {
-      const startResult = await window.coilcoil.request<McpActionResult>({ type: "start_mcp_auth", name: server }, runtimeId);
-      if (startResult.status) setRuntimeStatus(startResult.status);
+      const startResult = await window.coilcoil.request<McpActionResult>({ type: "start_mcp_auth", cwd, name: server }, runtimeId);
+      if (!active.current || startingAuth.current !== server) return;
+      if (startResult.status) requests.applyStatus(startResult.status);
       const waiting = mcpAuthFlowFromStart(started, startResult);
       setAuthFlow((current) => current?.server === server ? waiting : current);
       if (waiting.phase !== "waiting" || !waiting.authorizationUrl) return;
@@ -352,16 +339,14 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
       if (!waiting.awaitingCallback) return;
       // 两步，不是一步：浏览器回来就先把话说对，再去换令牌和重连。合成一步的时候，
       // 这两件事的几秒钟全挂在「等待浏览器完成授权…」下面。
-      await window.coilcoil.request<McpActionResult>({ type: "await_mcp_auth", name: server }, runtimeId);
+      await window.coilcoil.request<McpActionResult>({ type: "await_mcp_auth", cwd, name: server }, runtimeId);
       setAuthFlow((current) => current?.server === server ? mcpAuthFlowCallbackReceived(current) : current);
-      const result = await window.coilcoil.request<McpActionResult>({ type: "finish_mcp_auth", name: server }, runtimeId);
-      if (result.status) setRuntimeStatus(result.status);
-      setAuthFlow((current) => current?.server === server ? mcpAuthFlowSucceeded(current, result) : current);
-      void loadStatus();
+      const result = await window.coilcoil.request<McpActionResult>({ type: "finish_mcp_auth", cwd, name: server }, runtimeId);
+      finishAuth(server, result);
     } catch (caught) {
       setAuthFlow((current) => current?.server === server ? mcpAuthFlowFailed(current, caught) : current);
     } finally {
-      setActionBusy(false);
+      setPendingAuth(undefined);
     }
   };
 
@@ -369,20 +354,15 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
   const completeAuth = async (input: string): Promise<void> => {
     const server = authFlow?.server;
     if (!server || !input.trim()) return;
-    setActionBusy(true);
+    setPendingAuth(server);
     setAuthFlow((current) => current?.server === server ? { ...current, phase: "completing", message: undefined } : current);
     try {
-      const result = await window.coilcoil.request<McpActionResult>({ type: "complete_mcp_auth", name: server, input: input.trim() }, runtimeId);
-      if (result.status) setRuntimeStatus(result.status);
-      const failure = actionErrorMessage(result);
-      if (failure) throw new Error(failure);
-      await connectAfterAuth(server);
-      setAuthFlow((current) => current?.server === server ? mcpAuthFlowSucceeded(current, result) : current);
-      void loadStatus();
+      const result = await window.coilcoil.request<McpActionResult>({ type: "complete_mcp_auth", cwd, name: server, input: input.trim() }, runtimeId);
+      finishAuth(server, result);
     } catch (caught) {
       setAuthFlow((current) => current?.server === server ? mcpAuthFlowFailed(current, caught) : current);
     } finally {
-      setActionBusy(false);
+      setPendingAuth(undefined);
     }
   };
 
@@ -401,72 +381,38 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
    * released here.
    */
   const closeAuth = (): void => {
+    startingAuth.current = undefined;
     const flow = authFlow;
     setAuthFlow(undefined);
     if (!flow || flow.phase === "succeeded" || flow.phase === "failed") return;
     if (flow.authorizationUrl) return;
-    void window.coilcoil.request({ type: "cancel_mcp_auth", name: flow.server }, runtimeId).catch(() => undefined);
+    void window.coilcoil.request({ type: "cancel_mcp_auth", cwd, name: flow.server }, runtimeId).catch(() => undefined);
   };
 
   const logout = async (): Promise<void> => {
     if (!selectedName) return;
-    setActionBusy(true);
+    setLoggingOut(true);
+    setCheckResult(undefined);
     try {
-      applyActionResult(await window.coilcoil.request<McpActionResult>({ type: "logout_mcp_server", name: selectedName }, runtimeId));
+      applyActionResult(await window.coilcoil.request<McpActionResult>({ type: "logout_mcp_server", cwd, name: selectedName }, runtimeId));
     } catch (caught) {
-      toastError(caught instanceof Error ? caught.message : String(caught));
+      if (active.current) toastError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setActionBusy(false);
+      setLoggingOut(false);
     }
   };
 
-  /**
-   * The one question the panel is actually asked: does this server work?
-   *
-   * It used to be unanswerable. 已启用 only ever meant the user had not switched
-   * the server off, and the separate 认证 button sat greyed out unless a session
-   * happened to be open — so a server nobody had logged into looked exactly like
-   * a healthy one, with no lit control to press. This connects for real and
-   * reports what came back; when the answer is that nobody is logged in, the
-   * authorization dialog opens on the spot.
-   *
-   * The answer is deliberately transient and belongs to this one press. Lazy
-   * connection means an idle server is a healthy server, so a stale "not
-   * connected" must never leak back out into the label.
-   */
   const checkServer = async (server: string): Promise<void> => {
-    setChecking(true);
     setCheckResult(undefined);
-    try {
-      const result = await window.coilcoil.request<McpActionResult>({ type: "connect_mcp_server", name: server }, runtimeId);
-      if (result.status) setRuntimeStatus(result.status);
-      const entry = result.status?.servers.find((item) => item.name === server);
-      if (entry?.status === "needs-auth") {
-        await runAuth(server);
-        return;
-      }
-      const failure = actionErrorMessage(result);
-      if (failure) {
-        // 服务器答了话却连不上，而这台是要登录的：那就是登录过期，一路接到重新
-        // 授权，别把用户丢在一句错误前面。判断规则见 failureNeedsReauthorization。
-        if (failureNeedsReauthorization(entry, supportsAuth)) {
-          await runAuth(server);
-          return;
-        }
-        setCheckResult({ server, ok: false, text: failure });
-        return;
-      }
-      if (entry?.status === "connected" || entry?.status === "cached") {
-        const tools = entry.toolCount ? ` · ${entry.toolCount} 个工具` : "";
-        setCheckResult({ server, ok: true, text: `已连接${tools}` });
-        return;
-      }
-      setCheckResult({ server, ok: false, text: result.text || "连不上，服务器没有说明原因。" });
-    } catch (caught) {
-      setCheckResult({ server, ok: false, text: caught instanceof Error ? caught.message : String(caught) });
-    } finally {
-      setChecking(false);
+    const outcome = await requests.check(server, supportsAuth);
+    // A background result updates its own list row, but must never start an
+    // interactive login for a server or project that the user has left.
+    if (!outcome || !active.current || selection.current !== server) return;
+    if (outcome.authorize && !actionBusy && !startingAuth.current) {
+      void runAuth(server);
+      return;
     }
+    setCheckResult({ server, ok: outcome.ok, text: outcome.text, needsAuth: outcome.needsAuth });
   };
 
   const setEnabled = async (): Promise<void> => {
@@ -477,19 +423,21 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
     // answer only arrives with the response. Reflect it optimistically and keep
     // a spinner up until it lands, instead of leaving the button looking inert.
     setDraft((current) => ({ ...current, disabled: !enabling }));
-    setTogglingEnabled(true);
+    setToggling(name);
     try {
       const next = await window.coilcoil.request<McpConfigurationSnapshot>({ type: "set_mcp_server_enabled", name, enabled: enabling, cwd }, runtimeId);
+      if (!active.current) return;
       setConfiguration(next);
       const saved = next.servers.find((server) => server.name === name);
-      if (saved) setDraft((current) => ({ ...current, disabled: saved.disabled }));
+      if (saved && selection.current === name) setDraft((current) => ({ ...current, disabled: saved.disabled }));
       toastSuccess(enabling ? `已启用 ${name}` : `已停用 ${name}（Agent 将看不到它）`);
-      await loadStatus();
+      afterEdit();
     } catch (caught) {
-      setDraft((current) => ({ ...current, disabled: enabling }));
+      if (!active.current) return;
+      if (selection.current === name) setDraft((current) => ({ ...current, disabled: enabling }));
       toastError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setTogglingEnabled(false);
+      setToggling(undefined);
     }
   };
 
@@ -504,19 +452,20 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
         scope,
         cwd,
       }, runtimeId);
+      if (!active.current) return;
       setConfiguration(next);
-      if (selectedName === removing) {
+      if (selection.current === removing) {
         const fallback = next.servers.find((server) => server.name !== removing);
-        selectServer(fallback, true);
+        selectServer(fallback);
       } else {
         setListRemoveArmed(undefined);
       }
-      void loadStatus();
+      afterEdit();
       toastSuccess(`已删除 MCP 服务器 ${removing}。`);
     } catch (caught) {
+      if (!active.current) return;
       toastError(caught instanceof Error ? caught.message : String(caught));
       void load();
-      void loadStatus();
     } finally {
       setSaving(false);
       setRemoveArmed(false);
@@ -527,20 +476,30 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
   const selectedStatus = runtimeStatus?.servers.find((server) => server.name === selectedName);
   const mounted = Boolean(selectedName) && isMountedMcpServer(draft);
   const supportsAuth = draft.transport === "http" && draft.auth !== false;
+  const needsAuth = selectedStatus?.status === "needs-auth" || checkResult?.needsAuth;
 
   return (
-    <div className="mcp-settings">
+    <div className="mcp-settings" onClickCapture={requests.deferAuth}>
       <aside className="mcp-server-list">
-        <div className="mcp-list-toolbar"><button className="mcp-add-button" type="button" disabled={loading} onClick={() => selectServer(undefined, true)}><Plus size={13} />添加服务器</button><button className="mcp-refresh-button" type="button" aria-label="刷新 MCP 状态" disabled={statusLoading} onClick={() => void loadStatus(true)}>{statusLoading ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}</button></div>
+        <div className="mcp-list-toolbar">
+          <button className="mcp-add-button" type="button" disabled={loading} onClick={() => selectServer()}><Plus size={13} />添加服务器</button>
+          <button className="mcp-refresh-button" type="button" aria-label="刷新 MCP 状态" title="刷新 MCP 状态"
+            disabled={loading || refreshing || saving || Boolean(toggling)}
+            onClick={() => { setCheckResult(undefined); void (configuration ? requests.refresh() : load()); }}>
+            {refreshing ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
+          </button>
+        </div>
+        {view.error ? <p className="mcp-status-error" role="alert">{configuration ? "刷新状态失败" : "加载 MCP 配置失败"}：{view.error}</p> : null}
         {runtimeStatus ? <p className="mcp-status-summary">{runtimeStatus.state === "initializing" ? "MCP 扩展初始化中" : runtimeStatus.state === "unavailable" ? "MCP 扩展暂不可用" : `${runtimeStatus.servers.length - runtimeStatus.disabledCount} 个已启用 · ${runtimeStatus.totalTools} 个工具 · ${runtimeStatus.totalResources} 个资源${runtimeStatus.disabledCount ? ` · ${runtimeStatus.disabledCount} 个已停用` : ""}`}</p> : null}
-        {loading ? <div className="settings-loading"><LoaderCircle className="spin" size={15} />加载 MCP 配置…</div> : configuration?.servers.map((server) => {
-          const status = runtimeStatus?.servers.find((item) => item.name === server.name);
+        {loading ? <div className="settings-loading"><LoaderCircle className="spin" size={15} />加载 MCP 配置…</div> : configuration?.servers.map((server, index) => {
+          const status = mcpStatusForRow(runtimeStatus, index, server.name);
+          const pending = view.checking.has(server.name);
           const armed = listRemoveArmed === server.name;
           return (
-            <div className={`mcp-server-row${server.name === selectedName ? " active" : ""}`} key={server.name}>
-              <button className="mcp-server-select" type="button" onClick={() => selectServer(server, true)}>
+            <div className={`mcp-server-row${server.name === selectedName ? " active" : ""}`} key={server.name} aria-busy={pending}>
+              <button className="mcp-server-select" type="button" onClick={() => selectServer(server)}>
                 <span className="mcp-server-title">
-                  <i className={`mcp-status-dot ${mcpEnablementClass(server, status)}`} />
+                  {pending ? <LoaderCircle className="spin" size={11} aria-label="正在检查" /> : <i className={`mcp-status-dot ${mcpEnablementClass(server, status)}`} />}
                   <strong>{server.name}</strong>
                 </span>
                 <span className="mcp-server-meta">
@@ -554,7 +513,7 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
                 type="button"
                 aria-label={armed ? `再次点击确认删除 ${server.name}` : `删除 ${server.name}`}
                 title={armed ? "再次点击确认删除" : "删除"}
-                disabled={saving || actionBusy}
+                disabled={saving || Boolean(toggling) || actionBusy}
                 onClick={(event) => {
                   event.stopPropagation();
                   if (armed) void remove(server.name, server.scope);
@@ -566,15 +525,37 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
             </div>
           );
         })}
-        {!loading && !configuration?.servers.length ? <p>尚未配置 MCP 服务器。</p> : null}
+        {!loading && configuration?.servers.length === 0 ? <p>尚未配置 MCP 服务器。</p> : null}
         {!loading ? <p className="mcp-list-hint">停用表示 Agent 永远看不到它。想知道某个服务器现在通不通，点开它再点「检查状态」。</p> : null}
       </aside>
       <section className="mcp-editor">
-        <form className="ui-form" onSubmit={(event) => void save(event)}>
-          <div className="mcp-editor-heading"><div><strong>{selectedName ? "编辑 MCP 服务器" : "添加 MCP 服务器"}</strong><small>连接、认证与工具发现都由 CoilCoil 自己完成，认证信息存在本机应用目录里。</small></div></div>
-          {selectedName ? <div className="mcp-runtime-card"><span><i className={`mcp-status-dot ${mcpEnablementClass(draft, selectedStatus)}`} /><strong>{mcpEnablementLabel(draft, selectedStatus)}</strong>{selectedStatus && (selectedStatus.toolCount || selectedStatus.resourceCount) ? <small>{selectedStatus.toolCount} 个工具 · {selectedStatus.resourceCount} 个资源</small> : null}{checking ? <small className="mcp-check-result">正在连接…慢的服务器要十几秒</small> : null}{!checking && checkResult?.server === selectedName ? <small className={`mcp-check-result${checkResult.ok ? " ok" : " failed"}`}>{checkResult.text}</small> : null}</span><button type="button" aria-label={draft.disabled ? "启用 MCP 服务器" : "停用 MCP 服务器"} disabled={togglingEnabled || actionBusy || !cwd} onClick={() => void setEnabled()}>{togglingEnabled ? <LoaderCircle className="spin" size={13} /> : <Power size={13} />}{draft.disabled ? "启用" : "停用"}</button><button type="button" disabled={checking || actionBusy || draft.disabled} onClick={() => void checkServer(selectedName)}>{checking ? <LoaderCircle className="spin" size={13} /> : <Activity size={13} />}检查状态</button>{supportsAuth ? <button type="button" disabled={checking || actionBusy} onClick={() => void logout()}><LogOut size={13} />登出</button> : null}</div> : null}
+        <form className="ui-form" onSubmit={(event) => void save(event)}
+          onFocusCapture={(event) => { if (event.target.matches("textarea,input,[role=combobox]")) requests.deferAuth(); }}
+          onChangeCapture={requests.deferAuth}>
+          <div className="mcp-editor-heading"><div><strong>{selectedName ? "编辑 MCP 服务器" : "添加 MCP 服务器"}</strong><small>连接、认证与工具发现都由 Spark Agent 自己完成，认证信息存在本机应用目录里。</small></div></div>
+          {selectedName ? <div className="mcp-runtime-card">
+            <span aria-live="polite">
+              <i className={`mcp-status-dot ${mcpEnablementClass(draft, selectedStatus)}`} />
+              <strong>{mcpEnablementLabel(draft, selectedStatus)}</strong>
+              {checking ? <small className="mcp-check-result">正在检查…</small>
+                : pendingAuth === selectedName ? <small>正在认证…</small>
+                : checkResult?.server === selectedName ? <small title={checkResult.text} className={`mcp-check-result ${checkResult.ok ? "ok" : "failed"}`}>{checkResult.text}</small>
+                : selectedStatus && (selectedStatus.toolCount || selectedStatus.resourceCount) ? <small>{selectedStatus.toolCount} 个工具 · {selectedStatus.resourceCount} 个资源</small>
+                : null}
+            </span>
+            <button type="button" aria-label={draft.disabled ? "启用 MCP 服务器" : "停用 MCP 服务器"}
+              disabled={Boolean(toggling) || saving || actionBusy || !cwd} onClick={() => void setEnabled()}>
+              {toggling === selectedName ? <LoaderCircle className="spin" size={13} /> : <Power size={13} />}{draft.disabled ? "启用" : "停用"}
+            </button>
+            <button type="button" disabled={checking || pendingAuth === selectedName || loggingOut || draft.disabled || toggling === selectedName || saving} onClick={() => void checkServer(selectedName)}>
+              {checking ? <LoaderCircle className="spin" size={13} /> : <Activity size={13} />}检查状态
+            </button>
+            {supportsAuth && needsAuth && !draft.disabled ? <button type="button" disabled={checking || actionBusy || Boolean(toggling) || saving} onClick={() => void runAuth(selectedName)}>认证</button> : null}
+            {supportsAuth ? <button type="button" disabled={checking || actionBusy || toggling === selectedName} onClick={() => void logout()}><LogOut size={13} />登出</button> : null}
+          </div> : null}
           {runtimeStatus?.diagnostic ? <p className="mcp-source-note">{runtimeStatus.diagnostic}</p> : null}
-          {mounted ? <p className="mcp-source-note">这个服务器挂载自 {mcpOriginLabel(draft)}，定义保存在 <code>{draft.source}</code>。CoilCoil 只叠加启用状态等本地覆盖，要改命令、地址或请求头请到该应用里编辑。</p> : null}
+          {selectedStatus?.protocol ? <p className="mcp-source-note">当前连接使用无状态 MCP {selectedStatus.protocol}</p> : null}
+          {mounted ? <p className="mcp-source-note">这个服务器挂载自 {mcpOriginLabel(draft)}，定义保存在 <code>{draft.source}</code>。Spark Agent 只叠加启用状态等本地覆盖，要改命令、地址或请求头请到该应用里编辑。</p> : null}
           {mounted ? null : <div className="mcp-snippet">
             <button className="mcp-snippet-toggle" type="button" onClick={() => setSnippetOpen((current) => !current)}><ClipboardPaste size={13} />{snippetOpen ? "收起 JSON 粘贴" : "粘贴 MCP JSON 配置"}</button>
             {snippetOpen ? <>
@@ -588,23 +569,31 @@ function McpSettings({ runtimeId, cwd, reloadKey = 0 }: { runtimeId?: string; cw
           <fieldset className="mcp-definition-fields" disabled={mounted}>
           <div className="settings-grid"><Field>名称<TextField value={draft.name} placeholder="例如 github" onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></Field><Field>作用域<Select value={draft.scope} options={MCP_SCOPE_OPTIONS} disabled={!cwd} ariaLabel="MCP 作用域" onChange={(scope) => setDraft((current) => ({ ...current, scope: scope as McpServerConfiguration["scope"] }))} /></Field></div>
           <Field>连接方式<Select value={draft.transport} options={MCP_TRANSPORT_OPTIONS} ariaLabel="MCP 连接方式" onChange={(transport) => setDraft((current) => ({ ...current, transport: transport as McpServerConfiguration["transport"] }))} /></Field>
+          <Field>协议版本<Select
+            value={draft.protocol ?? "auto"}
+            options={[{ value: "auto", label: "自动协商" }, { value: MCP_STATELESS_PROTOCOL, label: `无状态 ${MCP_STATELESS_PROTOCOL}` }]}
+            ariaLabel="MCP 协议版本"
+            onChange={(protocol) => setDraft((current) => ({ ...current, protocol: protocol === MCP_STATELESS_PROTOCOL ? protocol : undefined }))}
+          /></Field>
           {draft.transport === "stdio" ? <><Field>启动命令<TextField value={draft.command ?? ""} placeholder="npx" onChange={(event) => setDraft((current) => ({ ...current, command: event.target.value }))} /></Field><Field>参数（每行一个）<TextArea value={argsText} placeholder="-y&#10;@modelcontextprotocol/server-filesystem" onChange={(event) => setArgsText(event.target.value)} /></Field><div className="settings-grid"><Field>工作目录<TextField value={draft.cwd ?? ""} placeholder="可选" onChange={(event) => setDraft((current) => ({ ...current, cwd: event.target.value }))} /></Field><Field>环境变量 JSON<TextArea value={envText} onChange={(event) => setEnvText(event.target.value)} /></Field></div></> : <><Field>服务器地址<TextField value={draft.url ?? ""} placeholder="https://example.com/mcp" onChange={(event) => setDraft((current) => ({ ...current, url: event.target.value }))} /></Field><div className="settings-grid"><Field>认证<Select value={String(draft.auth ?? "auto")} options={MCP_AUTH_OPTIONS} ariaLabel="MCP HTTP 认证方式" onChange={(auth) => setDraft((current) => ({ ...current, auth: auth === "auto" ? undefined : auth === "false" ? false : auth as "oauth" | "bearer" }))} /></Field><Field>Bearer 环境变量<TextField value={draft.bearerTokenEnv ?? ""} placeholder="例如 GITHUB_TOKEN" onChange={(event) => setDraft((current) => ({ ...current, bearerTokenEnv: event.target.value }))} /></Field></div><Field>请求头 JSON<TextArea value={headersText} onChange={(event) => setHeadersText(event.target.value)} /></Field><div className="mcp-probe"><button type="button" disabled={probing || !draft.url?.trim()} onClick={() => void probeConnection()}>{probing ? <LoaderCircle className="spin" size={13} /> : <Network size={13} />}测试连接</button>{probeResult ? <pre className="mcp-probe-result">{probeResult}</pre> : null}</div></>}
           <div className="settings-grid"><Field>生命周期<Select value={draft.lifecycle} options={MCP_LIFECYCLE_OPTIONS} ariaLabel="MCP 生命周期" onChange={(lifecycle) => setDraft((current) => ({ ...current, lifecycle: lifecycle as McpServerConfiguration["lifecycle"] }))} /></Field><Field>空闲超时（分钟）<TextField type="number" min="0" value={draft.idleTimeout ?? ""} placeholder="使用扩展默认值" onChange={(event) => setDraft((current) => ({ ...current, idleTimeout: event.target.value ? Number(event.target.value) : undefined }))} /></Field></div>
           <div className="settings-grid"><Field>请求超时（毫秒）<TextField type="number" min="0" value={draft.requestTimeoutMs ?? ""} placeholder="使用扩展默认值" onChange={(event) => setDraft((current) => ({ ...current, requestTimeoutMs: event.target.value ? Number(event.target.value) : undefined }))} /></Field><Field className="checkbox-setting"><Checkbox tone="system" checked={draft.debug} onChange={(event) => setDraft((current) => ({ ...current, debug: event.target.checked }))} />显示服务器调试输出</Field></div>
           <div className="settings-grid"><Field>直接注册的工具（每行一个）<TextArea value={directToolsText} placeholder="留空时使用下面的全部开关" onChange={(event) => setDirectToolsText(event.target.value)} /></Field><Field>排除工具（每行一个）<TextArea value={excludeToolsText} onChange={(event) => setExcludeToolsText(event.target.value)} /></Field></div>
           <div className="settings-grid"><Field className="checkbox-setting"><Checkbox tone="system" checked={draft.directTools === true} disabled={Boolean(directToolsText.trim())} onChange={(event) => setDraft((current) => ({ ...current, directTools: event.target.checked }))} />直接注册全部服务器工具</Field><Field className="checkbox-setting"><Checkbox tone="system" checked={draft.exposeResources} onChange={(event) => setDraft((current) => ({ ...current, exposeResources: event.target.checked }))} />向 Agent 暴露资源</Field></div>
           </fieldset>
-          {draft.sourceKind === "import" || (draft.source && draft.source !== configuration?.configPath) ? <p className="mcp-source-note">{draft.sourceKind === "import" ? <>当前条目来自外部导入{draft.source ? `（${draft.source}）` : ""}。删除只会从 CoilCoil 列表中移除并本地停用，不会修改外部应用配置。保存会写入 CoilCoil 私有覆盖。</> : <>当前配置来自 {draft.source}。保存后会在 CoilCoil 私有配置中创建同名覆盖，不会修改外部应用。</>}</p> : null}
+          {draft.sourceKind === "import" || (draft.source && draft.source !== configuration?.configPath) ? <p className="mcp-source-note">{draft.sourceKind === "import" ? <>当前条目来自外部导入{draft.source ? `（${draft.source}）` : ""}。删除只会从 Spark Agent 列表中移除并本地停用，不会修改外部应用配置。保存会写入 Spark Agent 私有覆盖。</> : <>当前配置来自 {draft.source}。保存后会在 Spark Agent 私有配置中创建同名覆盖，不会修改外部应用。</>}</p> : null}
           <footer className="ui-form-footer">
             <span>{configuration?.configPath}</span>
             <div className="mcp-editor-footer-actions">
-              {selectedName ? <button className={removeArmed ? "danger-text-button armed" : "danger-text-button"} type="button" disabled={saving || actionBusy} onClick={() => removeArmed ? void remove() : setRemoveArmed(true)}>{removeArmed ? "再次点击确认移除" : <><Trash2 size={14} />{mounted ? "移除" : "删除"}</>}</button> : null}
-              {mounted ? null : <button className="primary-button" type="submit" disabled={saving || !draft.name.trim()}>{saving ? <LoaderCircle className="spin" size={15} /> : null}保存 MCP</button>}
+              {selectedName ? <button className={removeArmed ? "danger-text-button armed" : "danger-text-button"} type="button" disabled={saving || Boolean(toggling) || actionBusy} onClick={() => removeArmed ? void remove() : setRemoveArmed(true)}>{removeArmed ? "再次点击确认移除" : <><Trash2 size={14} />{mounted ? "移除" : "删除"}</>}</button> : null}
+              {mounted ? null : <button className="primary-button" type="submit" disabled={loading || saving || Boolean(toggling) || !draft.name.trim()}>{saving ? <LoaderCircle className="spin" size={15} /> : null}保存 MCP</button>}
             </div>
           </footer>
         </form>
-        {configuration?.imports.length ? <div className="mcp-imports"><div><strong>检测到的兼容配置</strong><small>Cursor、Claude、Codex 等工具已有的 MCP。点右边逐个挑，选中的会抄一份到 CoilCoil，不会整包接管。</small></div><div className="mcp-import-list">{configuration.imports.map((item) => <span className={item.enabled ? "enabled" : ""} key={`${item.kind}-${item.path}`}><b>{item.kind}</b><small>{item.serverCount} 个服务器</small></span>)}</div><button type="button" disabled={saving} onClick={() => setDiscoveryOpen(true)}>发现并按需导入</button></div> : null}
-        <McpDiscoveryDialog open={discoveryOpen} cwd={cwd} runtimeId={runtimeId} onClose={() => setDiscoveryOpen(false)} onImported={(snapshot) => { setConfiguration(snapshot); void loadStatus(); }} />
+        {configuration?.imports.length ? <div className="mcp-imports"><div><strong>检测到的兼容配置</strong><small>Cursor、Claude、Codex 等工具已有的 MCP。点右边逐个挑，选中的会抄一份到 Spark Agent，不会整包接管。</small></div><div className="mcp-import-list">{configuration.imports.map((item) => <span className={item.enabled ? "enabled" : ""} key={`${item.kind}-${item.path}`}><b>{item.kind}</b><small>{item.serverCount} 个服务器</small></span>)}</div><button type="button" disabled={saving} onClick={() => setDiscoveryOpen(true)}>发现并按需导入</button></div> : null}
+        <McpDiscoveryDialog open={discoveryOpen} cwd={cwd} runtimeId={runtimeId} onClose={() => setDiscoveryOpen(false)} onImported={(snapshot) => { if (active.current) { setConfiguration(snapshot); afterEdit(); } }} />
+        <McpJsonEditor open={jsonOpen} cwd={cwd} runtimeId={runtimeId} onClose={closeJson}
+          onSaved={(snapshot) => { if (active.current) { showConfiguration(snapshot); afterEdit(); } }} />
         {authFlow ? <McpAuthDialog
           state={authFlow}
           submitting={actionBusy}
@@ -642,7 +631,6 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
   const shown: SettingsSection = hidden ? "models" : section;
   const [sidebarWidth, setSidebarWidth] = useState(storedSettingsSidebarWidth);
   const [mcpJsonOpen, setMcpJsonOpen] = useState(false);
-  const [mcpReloadKey, setMcpReloadKey] = useState(0);
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     let cancelled = false;
@@ -658,6 +646,8 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
       setMcpJsonOpen(false);
     }
   }, [initialSection, open]);
+
+  useEffect(() => { setMcpJsonOpen(false); }, [cwd, runtimeId]);
 
   const beginSidebarResize = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
     event.preventDefault();
@@ -711,6 +701,7 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
         <button className="settings-sidebar-home" type="button" aria-label="返回工作区" onClick={onClose}><ArrowLeft size={15} /><span>返回工作区</span></button>
         <nav className="settings-tabs" aria-label="设置栏目">
           <button className={section === "models" ? "active" : ""} type="button" onClick={() => setSection("models")}><Settings size={15} />模型与服务商</button>
+          <button className={section === "subagents" ? "active" : ""} type="button" onClick={() => setSection("subagents")}><Bot size={15} />子 Agent</button>
           <button className={section === "mcp" ? "active" : ""} type="button" onClick={() => setSection("mcp")}><Network size={15} />MCP</button>
           <button className={section === "skills" ? "active" : ""} type="button" onClick={() => setSection("skills")}><Sparkles size={15} />技能</button>
           {/* 「快捷键」栏目暂时撤掉：它底下只有「快速提问气泡」这一项，而那个功能
@@ -725,8 +716,8 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
             </button>
           ) : null}
         </nav>
-        <div className="settings-version" title={appVersion ? `CoilCoil ${appVersion}` : undefined}>
-          {appVersion ? `CoilCoil ${appVersion}` : ""}
+        <div className="settings-version" title={appVersion ? `Spark Agent ${appVersion}` : undefined}>
+          {appVersion ? `Spark Agent ${appVersion}` : ""}
         </div>
       </aside>
       <div className="settings-sidebar-resizer" role="separator" aria-label="调整设置侧栏宽度" aria-orientation="vertical" onPointerDown={beginSidebarResize} />
@@ -734,20 +725,22 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
         <header className="settings-page-header window-drag">
           <div>
             <span className="settings-icon">
-              {shown === "models" ? <Settings size={17} /> : shown === "mcp" ? <Network size={17} /> : shown === "appearance" ? <Palette size={17} /> : shown === "shortcuts" ? <Keyboard size={17} /> : shown === "remote" ? <Smartphone size={17} /> : <Sparkles size={17} />}
+              {shown === "models" ? <Settings size={17} /> : shown === "subagents" ? <Bot size={17} /> : shown === "mcp" ? <Network size={17} /> : shown === "appearance" ? <Palette size={17} /> : shown === "shortcuts" ? <Keyboard size={17} /> : shown === "remote" ? <Smartphone size={17} /> : <Sparkles size={17} />}
             </span>
             <div>
-              <h1 id="settings-title">{shown === "models" ? "模型与服务商" : shown === "mcp" ? "MCP" : shown === "appearance" ? "外观" : shown === "shortcuts" ? "快捷键" : shown === "remote" ? "远程控制" : "技能"}</h1>
+              <h1 id="settings-title">{shown === "models" ? "模型与服务商" : shown === "subagents" ? "子 Agent" : shown === "mcp" ? "MCP" : shown === "appearance" ? "外观" : shown === "shortcuts" ? "快捷键" : shown === "remote" ? "远程控制" : "技能"}</h1>
               <p>
                 {shown === "remote"
                   ? `从手机遥控这台 ${hostLabel}，配对码只在这里显示。`
+                  : shown === "subagents"
+                  ? "为各个子 Agent 选择默认模型，或添加自定义子 Agent。"
                   : shown === "skills"
                   ? "按需加载的专业技能包。"
                   : shown === "appearance"
                     ? "全局色调，一键切换并本机保存。"
                     : shown === "shortcuts"
                       ? "全局快捷键会被系统里所有应用共享，所以默认一个都不占用。"
-                      : "模型凭据和 MCP 配置均保存在 CoilCoil 的私有运行时中。"}
+                      : "模型凭据和 MCP 配置均保存在 Spark Agent 的私有运行时中。"}
               </p>
             </div>
           </div>
@@ -764,8 +757,11 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
         <div className="settings-page-content">
           {shown === "models" ? (
             <ModelSettings configuration={configuration} onSaved={onSaved} runtimeId={runtimeId} />
+          ) : shown === "subagents" ? (
+            <SubagentSettings key={cwd} configuration={configuration} cwd={cwd} runtimeId={runtimeId} />
           ) : shown === "mcp" ? (
-            <McpSettings runtimeId={runtimeId} cwd={cwd} reloadKey={mcpReloadKey} />
+            <McpSettings key={JSON.stringify([cwd, runtimeId])} runtimeId={runtimeId} cwd={cwd}
+              jsonOpen={mcpJsonOpen} closeJson={() => setMcpJsonOpen(false)} />
           ) : shown === "shortcuts" ? (
             <ShortcutSettings />
           ) : shown === "remote" ? (
@@ -778,13 +774,6 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
           )}
         </div>
       </section>
-      <McpJsonEditor
-        open={mcpJsonOpen}
-        cwd={cwd}
-        runtimeId={runtimeId}
-        onClose={() => setMcpJsonOpen(false)}
-        onSaved={() => setMcpReloadKey((value) => value + 1)}
-      />
     </main>
   );
 }

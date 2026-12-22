@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -180,14 +181,14 @@ test("配置过的 profile 用配置的模型；没配的直接不可用，不�
     execute("call-profile-reviewer", { task: "评审", agent: "reviewer", worktree: true }, undefined, undefined, extensionContext),
     /不是 git 仓库/,
   );
-  assert.deepEqual(lookups, ["provider/review"]);
+  assert.deepEqual(new Set(lookups), new Set(["provider/review", "provider/code"]), "只预检已配置的模型");
 
   // explore 没配模型：连 worktree 都到不了，先被拒；也不能去解析主会话模型。
   await assert.rejects(
     execute("call-profile-explore", { task: "搜索", agent: "explore", worktree: true }, undefined, undefined, extensionContext),
-    /不可用：用户还没有为它配置模型/,
+    /不可用：用户还没有为它配置模型。\n模型只能由用户在「设置 → 子 Agent」里配置/,
   );
-  assert.deepEqual(lookups, ["provider/review"], "未配置的 profile 不该去解析任何模型");
+  assert.deepEqual(new Set(lookups), new Set(["provider/review", "provider/code"]), "未配置的 profile 不该去解析主会话模型");
 });
 
 test("status reports an empty registry", async () => {
@@ -302,6 +303,41 @@ test("child meta round-trips through persisted session files", () => {
   assert.equal(readChildMeta(sessionFile)?.agent, "worker");
   assert.equal(scanResumableChildren(dir, { parentSessionId: "parent-b" }).length, 0, "another parent session must not adopt this child");
   assert.equal(scanResumableChildren(join(dir, "nope")).length, 0);
+});
+
+test("child lookup stops at the metadata without reading the conversation tail", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "coilcoil-child-header-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "child.jsonl");
+  const data = { runId: "sa-fast", parentSessionId: "parent", task: "scan", background: false, startedAt: 1 };
+  const header = JSON.stringify({ type: "custom", customType: "coilcoil-subagent-meta", data });
+  writeFileSync(file, `{"type":"session"}\n${header}\n${"x".repeat(1024 * 1024)}\n`);
+  const reads = t.mock.method(fs, "readSync");
+  const wholeFile = t.mock.method(fs, "readFileSync");
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(scanResumableChildren(dir), [{ meta: data, sessionFile: file }]);
+    assert.equal(wholeFile.mock.calls.some(call => call.arguments[0] === file), false);
+    const bytes = reads.mock.calls.reduce((sum, call) => sum + (call.result ?? 0), 0);
+    assert.ok(bytes > 0 && bytes <= 64 * 1024, `read ${bytes} bytes for a short header`);
+  } finally {
+    wholeFile.mock.restore();
+    reads.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("child metadata preserves split UTF-8, a final unterminated line, and the 60-line cutoff", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "coilcoil-child-long-header-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "child.jsonl");
+  const data = { runId: "sa-long", parentSessionId: "parent", task: "读".repeat(24_000), background: true, startedAt: 1 };
+  const header = JSON.stringify({ type: "custom", customType: "coilcoil-subagent-meta", data });
+  assert.equal(readChildMeta(file), undefined);
+  writeFileSync(file, `invalid\r\n${"\n".repeat(58)}${header}`);
+  assert.deepEqual(readChildMeta(file), data);
+  writeFileSync(file, `${"\n".repeat(60)}${header}\n`);
+  assert.equal(readChildMeta(file), undefined);
 });
 
 test("child session storage is namespaced by the parent session", () => {

@@ -1,4 +1,5 @@
 import {
+  MCP_STATELESS_PROTOCOL,
   type ImportMcpServersInput,
   type McpConfigurationSnapshot,
   type McpDiscoveryResult,
@@ -208,23 +209,28 @@ export abstract class RuntimeMcpConfig extends RuntimeInspectionMcp {
     this.writeDisabledMcpServers(optOut);
   }
 
-  protected removeBareMcpServerTombstone(configPath: string, name: string): boolean {
+  private removeBareMcpServerTombstones(configPath: string, names: Iterable<string>): boolean {
     const parsed = readMcpDocument(configPath);
     if (!isRecord(parsed?.mcpServers)) return false;
-    const entry = parsed.mcpServers[name];
-    if (!isRecord(entry) || entry.disabled !== true || Object.keys(entry).some((key) => key !== "disabled")) return false;
-    delete parsed.mcpServers[name];
+    let changed = false;
+    for (const name of names) {
+      const entry = parsed.mcpServers[name];
+      if (!isRecord(entry) || entry.disabled !== true || Object.keys(entry).some((key) => key !== "disabled")) continue;
+      delete parsed.mcpServers[name];
+      changed = true;
+    }
+    if (!changed) return false;
     const temporaryPath = `${configPath}.${process.pid}.tmp`;
     writeFileSync(temporaryPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
     renameSync(temporaryPath, configPath);
     return true;
   }
 
-  protected cleanRemovedMcpServerState(adapter: McpAdapterConfigModule, cwd?: string): boolean {
+  protected cleanRemovedMcpServerState(adapter: McpAdapterConfigModule, cwd?: string) {
     const removed = this.readRemovedMcpServers();
-    if (removed.size === 0) return false;
-    let changed = false;
     const disabled = this.readDisabledMcpServers();
+    let changed = false;
+    if (!removed.size) return { removed, disabled, changed };
     for (const name of removed) if (disabled.delete(name)) changed = true;
     if (changed) this.writeDisabledMcpServers(disabled);
 
@@ -233,11 +239,9 @@ export abstract class RuntimeMcpConfig extends RuntimeInspectionMcp {
     // harmless for a removed server — it stays hidden either way — and sweeping
     // it would mean writing into someone's repository on every refresh.
     const workspaceConfigPath = cwd ? this.workspaceMcpConfigPath(cwd) : undefined;
-    for (const name of removed) {
-      if (this.removeBareMcpServerTombstone(globalConfigPath, name)) changed = true;
-      if (workspaceConfigPath && this.removeBareMcpServerTombstone(workspaceConfigPath, name)) changed = true;
-    }
-    return changed;
+    if (this.removeBareMcpServerTombstones(globalConfigPath, removed)) changed = true;
+    if (workspaceConfigPath && this.removeBareMcpServerTombstones(workspaceConfigPath, removed)) changed = true;
+    return { removed, disabled, changed };
   }
 
   /**
@@ -250,45 +254,46 @@ export abstract class RuntimeMcpConfig extends RuntimeInspectionMcp {
    */
   protected clearProjectDisabledTombstone(adapter: McpAdapterConfigModule, cwd: string | undefined, name: string): boolean {
     if (!cwd) return false;
-    return this.removeBareMcpServerTombstone(adapter.getProjectPiConfigPath(this.mcpCwd(cwd)), name);
+    return this.removeBareMcpServerTombstones(adapter.getProjectPiConfigPath(this.mcpCwd(cwd)), [name]);
   }
 
-  async getMcpConfiguration(cwd?: string): Promise<McpConfigurationSnapshot> {
+  getMcpConfiguration(cwd?: string): Promise<McpConfigurationSnapshot> {
+    return this.readMcpConfiguration(cwd, true);
+  }
+
+  /** Runtime connections need effective definitions, not a scan of other apps' import sources. */
+  protected async readMcpConfiguration(cwd: string | undefined, settings: boolean): Promise<McpConfigurationSnapshot> {
     const adapter = await loadMcpAdapterConfigModule();
     const configPath = adapter.getPiGlobalConfigPath(join(this.agentDir, "mcp.json"));
     const resolvedCwd = this.mcpCwd(cwd);
-    const cleaned = this.cleanRemovedMcpServerState(adapter, resolvedCwd);
-    if (cleaned) this.reloadMcpExtension();
+    const { removed, disabled: optedOut, changed } = this.cleanRemovedMcpServerState(adapter, resolvedCwd);
+    if (changed) this.reloadMcpExtension();
     const projectConfigPath = cwd ? this.workspaceMcpConfigPath(resolvedCwd) : undefined;
     const config = this.loadEffectiveMcpConfiguration(adapter, cwd);
-    const discovery = adapter.getMcpDiscoverySummary(configPath, resolvedCwd);
-    const provenance = adapter.getServerProvenance(configPath, resolvedCwd);
+    const discovery = settings ? adapter.getMcpDiscoverySummary(configPath, resolvedCwd) : undefined;
+    const provenance = settings ? adapter.getServerProvenance(configPath, resolvedCwd) : undefined;
     // Pi's provenance only covers the files Pi itself knows about, so a server
     // that lives in CoilCoil's own per-workspace mcp.json came back with no
     // source at all — the UI could not say which file it belonged to.
-    const workspaceDefinitions = this.workspaceMcpDefinitions(cwd);
-    const projectDefinitions = new Set([
-      ...mcpServerDefinitions(adapter.getProjectPiConfigPath(resolvedCwd)),
-      ...workspaceDefinitions,
-    ]);
+    const workspaceDefinitions = settings ? this.workspaceMcpDefinitions(cwd) : undefined;
+    const projectDefinitions = settings ? mcpServerDefinitions(adapter.getProjectPiConfigPath(resolvedCwd)) : undefined;
     const enabledImports = new Set(config.imports ?? []);
-    const removed = this.readRemovedMcpServers();
-    const optedOut = this.readDisabledMcpServers();
     return {
       configPath,
       projectConfigPath,
-      imports: discovery.imports.map((entry) => ({ ...entry, enabled: enabledImports.has(entry.kind) })),
+      imports: discovery?.imports.map((entry) => ({ ...entry, enabled: enabledImports.has(entry.kind) })) ?? [],
       servers: Object.entries(config.mcpServers).filter(([name]) => !removed.has(name)).map(([name, raw]) => {
-        const workspaceOwned = workspaceDefinitions.has(name) && projectConfigPath !== undefined;
+        const workspaceOwned = workspaceDefinitions?.has(name) && projectConfigPath !== undefined;
         const source = workspaceOwned
           ? { path: projectConfigPath, kind: "project" as const, importKind: undefined }
-          : provenance.get(name);
+          : provenance?.get(name);
         return {
           name,
           // A project file may contain only { disabled: true } for a global or
           // imported server. That override changes enablement, not ownership.
-          scope: projectDefinitions.has(name) || source?.kind === "project" && projectDefinitions.has(name) ? "project" : "global",
+          scope: workspaceOwned || projectDefinitions?.has(name) ? "project" : "global",
           transport: typeof raw.url === "string" ? "http" : "stdio",
+          protocol: raw.protocol === MCP_STATELESS_PROTOCOL ? raw.protocol : undefined,
           command: typeof raw.command === "string" ? raw.command : undefined,
           args: stringArray(raw.args),
           env: recordOfStrings(raw.env),
@@ -373,6 +378,7 @@ export abstract class RuntimeMcpConfig extends RuntimeInspectionMcp {
       ? { url: server.url?.trim(), ...(Object.keys(server.headers).length ? { headers: server.headers } : {}), ...(server.auth !== undefined ? { auth: server.auth } : {}) }
       : { command: server.command?.trim(), ...(server.args.length ? { args: server.args } : {}), ...(Object.keys(server.env).length ? { env: server.env } : {}), ...(server.cwd?.trim() ? { cwd: server.cwd.trim() } : {}) };
     definition.lifecycle = server.lifecycle;
+    if (server.protocol === MCP_STATELESS_PROTOCOL) definition.protocol = server.protocol;
     if (server.bearerTokenEnv?.trim()) definition.bearerTokenEnv = server.bearerTokenEnv.trim();
     if (server.idleTimeout !== undefined) definition.idleTimeout = server.idleTimeout;
     if (server.requestTimeoutMs !== undefined) definition.requestTimeoutMs = server.requestTimeoutMs;

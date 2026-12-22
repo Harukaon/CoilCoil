@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { browserScopeId } from "../src/renderer/src/features/browser/useBrowserTabs.ts";
+import { acceptsBrowserSnapshot, browserScopeId } from "../src/renderer/src/features/browser/useBrowserTabs.ts";
 
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
 
@@ -89,4 +89,13 @@ test("会话结束或运行时回收时不关它的标签页", () => {
     .filter((file) => /releaseScope|runtime_released[\s\S]{0,200}closeTab/.test(readFileSync(file, "utf8")))
     .map((file) => file.slice(repositoryRoot.length + 1));
   assert.deepEqual(offenders, []);
+});
+
+test("late browser replies cannot revive a closed page or overwrite another conversation", () => {
+  const empty = { scopeId: "a", revision: 8, tabs: [], zoom: 1 };
+  assert.equal(acceptsBrowserSnapshot("b", undefined, empty), false);
+  assert.equal(acceptsBrowserSnapshot("a", empty, { ...empty, revision: 7 }), false);
+  assert.equal(acceptsBrowserSnapshot("a", empty, empty), false);
+  assert.equal(acceptsBrowserSnapshot("a", empty, { ...empty, revision: 9 }), true);
+  assert.equal(acceptsBrowserSnapshot("b", empty, { ...empty, scopeId: "b", revision: 1 }), true);
 });

@@ -87,6 +87,14 @@ class FakeRuntime {
     return { cwd, ordinal: this.ordinal };
   }
 
+  async getMcpSettings(cwd: string) {
+    return { cwd, ordinal: this.ordinal };
+  }
+
+  async connectMcpServer(name: string, cwd: string) {
+    return { cwd, name, ordinal: this.ordinal };
+  }
+
   async accessMcp(request: { cwd: string }): Promise<{ cwd: string; ordinal: number }> {
     return { cwd: request.cwd, ordinal: this.ordinal };
   }
@@ -897,6 +905,25 @@ test("account removal and logout route to the same control runtime as pending OA
     assert.deepEqual(runtimes[1].removedAccounts, []);
     for (const runtime of runtimes) assert.deepEqual(runtime.registryRefreshes, ["claude-work", "codex-work"]);
   } finally { await server.dispose(); }
+});
+
+test("settings and active checks share a workspace and never borrow a different conversation's MCP client", async (t) => {
+  let ordinal = 0;
+  const server = new RuntimeServer({ agentDir: "/tmp/agent", sessionDir: "/tmp/sessions" }, () => undefined, {
+    createRuntime: (options) => new FakeRuntime(ordinal++, options) as unknown as CoilCoilRuntime,
+  });
+  t.after(() => server.dispose());
+  const cwd = "/project-a";
+  const a = (await server.handle({ id: "a", command: { type: "create_session", cwd } })).result as SessionSnapshot;
+  await server.handle({ id: "b", command: { type: "create_session", cwd: "/project-b" } });
+  const settings = { type: "get_mcp_settings" as const, cwd };
+  const check = { type: "connect_mcp_server" as const, name: "sample", cwd };
+  for (const [runtimeId, ordinal] of [[a.runtimeId, 1], [undefined, 0], ["retired", 0]] as const) {
+    const panel = await server.handle({ id: "panel", runtimeId, command: settings });
+    assert.deepEqual(panel.result, { cwd, ordinal });
+    const connected = await server.handle({ id: "check", runtimeId, command: check });
+    assert.deepEqual(connected.result, { cwd, ordinal, name: "sample" });
+  }
 });
 
 test("external MCP requests reuse the matching session, preserve selection, and reject cross-workspace IDs", async (t) => {

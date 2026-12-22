@@ -212,6 +212,8 @@ export class McpAuthCallbackServer {
   }
 
   async close(): Promise<void> {
+    // A check can be cancelled while the loopback port is still binding.
+    if (this.starting) await this.starting.catch(() => undefined);
     for (const state of [...this.waiters.keys()]) this.cancel(state);
     const server = this.server;
     this.server = undefined;

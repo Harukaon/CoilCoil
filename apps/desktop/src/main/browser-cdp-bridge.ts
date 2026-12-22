@@ -5,6 +5,7 @@ import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { EMPTY_BROWSER_DOCUMENT, isAgentTabUse } from "./browser-agent-tabs";
 import { isDirectPageTargetInfoRequest, isSharedStateReset, isTabActivationCommand, routePageCommand } from "./browser-cdp-commands";
 import { detachDebuggerListener } from "./browser-cdp-teardown";
+import { unresponsiveTabHint } from "./browser-tab-power";
 import type { PageDrags } from "./browser-page-drags";
 import { normalizeBrowserUrl } from "./browser-navigation";
 import {
@@ -42,13 +43,15 @@ interface CdpClient {
 }
 
 export interface BrowserCdpHost {
-  onAgentActivated(scopeId: string): void;
+  onClientConnected(scopeId: string): void;
+  onAgentBlankAdopted(tab: BrowserTab, activate: boolean): void;
+  onAgentScript(tab: BrowserTab): void;
   ensureActiveTab(scopeId: string): Promise<BrowserTab>;
   browserVersion(scopeId: string): Record<string, unknown>;
   onAgentCommand(scopeId: string): void;
   createTab(rawUrl: string | undefined, activate: boolean, scopeId: string): Promise<BrowserTab>;
   /** Agent 正在操作这张标签页，取消结束清理并更新活动标记。 */
-  noteAgentUse(tab: BrowserTab): void;
+  noteAgentUse(tab: BrowserTab, created?: boolean): void;
   /** Agent 的虚拟鼠标刚移动，别让它改掉用户面板里的真实光标。 */
   noteAgentPointer(tab: BrowserTab): void;
   /** 这个作用域（会话）里的全部标签页，用户开的、Agent 开的都在；用户正看着哪张也标出来。 */
@@ -72,6 +75,11 @@ export interface BrowserCdpHost {
   setAgentFocusEmulation(tab: BrowserTab, enabled: boolean): Promise<void>;
   /** 页面里的拖拽：拖拽拦截开关用户和 Agent 共用，Agent 拖着东西时它的鼠标要换成拖拽送。 */
   pageDrags: PageDrags;
+  /** 执行需要页面全速响应的命令期间暂时退出后台节流并等焦点恢复完成。 */
+  beginTabCommand?(tab: BrowserTab, method: string, params: Record<string, unknown>): boolean | Promise<boolean>;
+  endTabCommand?(tab: BrowserTab): void;
+  syncTabPower?(tab: BrowserTab): void;
+  onCdpCommandTimeout?(tab: BrowserTab, method: string, durationMs: number, error: unknown): void;
 }
 
 function responseError(error: unknown): { code: number; message: string } {
@@ -164,7 +172,7 @@ export class BrowserCdpBridge {
   }
 
   async dispose(): Promise<void> {
-    for (const client of this.clients.values()) client.socket.close(1001, "CoilCoil 正在关闭");
+    for (const client of this.clients.values()) client.socket.close(1001, "Spark Agent 正在关闭");
     this.clients.clear();
     await new Promise<void>((resolve) => this.socketServer.close(() => resolve()));
     if (this.server.listening) await new Promise<void>((resolve) => this.server.close(() => resolve()));
@@ -236,7 +244,7 @@ export class BrowserCdpBridge {
       sessions: new Map(), directSessions: new Map(), childSessions: new Map(), debuggerListeners: new Map(),
     };
     this.clients.set(client.id, client);
-    this.host.onAgentActivated(scopeId);
+    this.host.onClientConnected(scopeId);
     for (const tab of this.host.cdpTabs(scopeId)) this.installDebuggerRelay(client, tab);
     socket.on("message", (data) => { void this.handleClientMessage(client, data); });
     socket.once("close", () => this.removeClient(client));
@@ -390,15 +398,28 @@ export class BrowserCdpBridge {
     );
     const { method: command, params: commandParams, resetCache } = routed;
     this.host.attachDebugger(tab);
+    const woke = await this.host.beginTabCommand?.(tab, command, commandParams) === true;
+    const blankNavigation = method === "Page.navigate" && !childSession && (!params.frameId || params.frameId === tab.pageTargetId)
+      && commandParams.url === DEFAULT_BROWSER_URL && tab.owner === "agent" && guest.getURL() !== DEFAULT_BROWSER_URL
+      && tab.userInputAt !== undefined ? { previousInput: tab.userInputAt } : undefined;
+    if (blankNavigation) tab.blankNavigation = blankNavigation;
+    const startedAt = Date.now();
     try {
       if (resetCache) await guest.debugger.sendCommand("Network.setCacheDisabled", { cacheDisabled: true }, childSession);
       const result = await guest.debugger.sendCommand(command, commandParams, childSession);
+      if (blankNavigation && tab.blankNavigation === blankNavigation && result?.errorText) delete tab.blankNavigation;
+      if (tab.pendingReveal && !childSession && (method === "Runtime.callFunctionOn" || method === "Runtime.evaluate"
+        || method === "Page.setDocumentContent")) this.host.onAgentScript(tab);
       this.log("✓", `${method}${command === method ? "" : ` → ${command}`}`, sessionId);
       return result;
     } catch (error) {
+      if (blankNavigation && tab.blankNavigation === blankNavigation) delete tab.blankNavigation;
       this.log("✗", method, error);
-      throw error;
+      const hinted = unresponsiveTabHint(error, tab.unresponsive === true);
+      if (hinted) this.host.onCdpCommandTimeout?.(tab, command, Date.now() - startedAt, error);
+      throw hinted ?? error;
     } finally {
+      if (woke) this.host.endTabCommand?.(tab);
       if (resetCache) {
         void guest.debugger.sendCommand("Network.setCacheDisabled", { cacheDisabled: false }, childSession)
           .catch((error) => this.log("✗", "Network.setCacheDisabled(reset)", error));
@@ -413,18 +434,29 @@ export class BrowserCdpBridge {
     // Reserve before awaiting so concurrent creates cannot both adopt this page.
     blank.implicit = false;
     const guest = this.host.guestOf(blank);
-    if (await guest.executeJavaScript(EMPTY_BROWSER_DOCUMENT) !== true) return undefined;
+    try {
+      if (await guest.executeJavaScript(EMPTY_BROWSER_DOCUMENT) !== true) return undefined;
+    } catch {
+      // A close or navigation can invalidate the document while the check runs.
+      return undefined;
+    }
     // The probe yielded: a user may have started interacting or navigating meanwhile.
-    if (blank.phase !== "ready" || blank.userInputAt !== undefined || guest.isLoading() || guest.getURL() !== DEFAULT_BROWSER_URL) return undefined;
+    if (blank.phase !== "ready" || blank.scopeId !== scopeId || blank.userInputAt !== undefined
+      || guest.isDestroyed() || guest.isLoading() || guest.getURL() !== DEFAULT_BROWSER_URL) return undefined;
     // 垫出来的空白页被 Agent 拿去用了，就是 Agent 的页。
     blank.owner = "agent";
     blank.lastUsedAt = Date.now();
-    if (activate) this.host.selectTab(blank.id, scopeId);
+    this.host.onAgentBlankAdopted(blank, activate);
     blank.phase = "loading";
+    this.host.syncTabPower?.(blank);
     try {
-      await guest.loadURL(normalizeBrowserUrl(url));
+      const destination = normalizeBrowserUrl(url);
+      if (destination !== DEFAULT_BROWSER_URL) await guest.loadURL(destination);
     } finally {
-      if (blank.phase === "loading") blank.phase = "ready";
+      if (blank.phase === "loading") {
+        blank.phase = "ready";
+        this.host.syncTabPower?.(blank);
+      }
     }
     this.announceChanged(blank);
     return blank;
@@ -459,9 +491,9 @@ export class BrowserCdpBridge {
       const activate = params.background !== true;
       const tab = await this.adoptBlankTab(url, activate, client.scopeId)
         ?? await this.host.createTab(url, activate, client.scopeId);
-      // Agent 开了一张页：算它在操作。它多半接着就导航，但只开一张空页、停在那儿也该亮提示。
-      // 桥自己为了答浏览器版本垫的空白页不走这里（ensureActiveTab），不亮。
-      this.host.noteAgentUse(tab);
+      // Creation started above. A cancellation while awaiting the target
+      // must not be undone by treating its completion as new activity.
+      this.host.noteAgentUse(tab, true);
       return { targetId: tab.pageTargetId };
     }
     if (method === "Target.activateTarget") {
@@ -527,7 +559,17 @@ export class BrowserCdpBridge {
     if (!tab) throw new Error("内置浏览器里还没有页面，先用 new_page 打开一个。");
     this.installDebuggerRelay(client, tab);
     this.host.attachDebugger(tab);
-    return this.host.guestOf(tab).debugger.sendCommand(method, params);
+    const woke = await this.host.beginTabCommand?.(tab, method, params) === true;
+    const startedAt = Date.now();
+    try {
+      return await this.host.guestOf(tab).debugger.sendCommand(method, params);
+    } catch (error) {
+      const hinted = unresponsiveTabHint(error, tab.unresponsive === true);
+      if (hinted) this.host.onCdpCommandTimeout?.(tab, method, Date.now() - startedAt, error);
+      throw hinted ?? error;
+    } finally {
+      if (woke) this.host.endTabCommand?.(tab);
+    }
   }
 
   private ensureClientSessions(client: CdpClient, tab: BrowserTab): ClientTabSessions {
@@ -567,7 +609,7 @@ export class BrowserCdpBridge {
   }
 
   private browserTargetInfo(): Record<string, unknown> {
-    return { targetId: BROWSER_TARGET_ID, type: "browser", title: "CoilCoil", url: "", attached: true, canAccessOpener: false };
+    return { targetId: BROWSER_TARGET_ID, type: "browser", title: "Spark Agent", url: "", attached: true, canAccessOpener: false };
   }
 
   private allTargetInfos(scopeId: string): Array<Record<string, unknown>> {

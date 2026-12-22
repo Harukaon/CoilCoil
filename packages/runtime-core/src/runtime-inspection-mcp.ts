@@ -1,11 +1,14 @@
 import {
+  type AgentMode,
   type McpActionResult,
+  type McpConfigurationSnapshot,
   type McpToolRequest,
   type McpServerConfiguration,
   type McpRuntimeStatus,
   type McpServerRuntimeStatus,
   type ProjectMemoryRuntimeStatus,
   type RuntimeInspectionSnapshot,
+  type SessionCacheSettingsPatch,
   type SessionNamingConfiguration,
   type SessionNamingConfigurationInput,
 } from "@coilcoil/runtime-protocol";
@@ -25,6 +28,7 @@ import {
 import {
   McpCredentialStore,
   McpManager,
+  type McpManagerOptions,
   defaultCredentialFile,
 } from "@coilcoil/mcp";
 import {
@@ -39,8 +43,10 @@ import {
   RUNTIME_BRIDGE_REPLY_PREFIX,
   projectMemoryStatusByCwd,
 } from "./runtime-constants.js";
+import { connectionDefinition, mcpSensitiveValues } from "./mcp-connection-config.js";
 import { RuntimeSubagents } from "./runtime-subagents.js";
 import { expectCacheChange } from "./session-request-policy.js";
+import { getSessionCacheSettings, setSessionCacheSettings } from "./session-cache-settings.js";
 import {
   ActiveSession,
   RuntimeBridgeState,
@@ -51,7 +57,6 @@ import {
   errorMessage,
   isRecord,
   safeRealPath,
-  sensitiveConfigurationKey,
   stringValue,
 } from "./runtime-utils.js";
 import {
@@ -100,7 +105,7 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
   }
 
   protected runtimeBridgeRpc(
-    method: "get" | "set-system-prompt" | "set-skill-enabled",
+    method: "get" | "set-agent-mode" | "set-system-prompt" | "set-skill-enabled",
     params: Record<string, unknown> = {},
   ): Promise<RuntimeBridgeState> {
     const active = this.requireActive();
@@ -140,6 +145,7 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
 
   protected refreshRuntimeInspectionSources(active: ActiveSession): Promise<void> {
     if (this.runtimeInspectionRefresh) return this.runtimeInspectionRefresh;
+    const previousBridge = active.bridgeState;
     const refresh = Promise.allSettled([
       this.getSkillConfiguration(active.cwd),
       this.getMcpStatus(),
@@ -148,7 +154,9 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
       if (this.active !== active) return;
       if (skills.status === "fulfilled") active.skillConfiguration = skills.value;
       if (mcp.status === "fulfilled") active.mcpStatus = mcp.value;
-      if (bridge.status === "fulfilled") active.bridgeState = bridge.value;
+      // A synchronous bridge event may already have committed a newer policy
+      // while the skills / MCP lookups were in flight.
+      if (bridge.status === "fulfilled" && active.bridgeState === previousBridge) active.bridgeState = bridge.value;
       this.publishRuntimeInspection(active);
     }).finally(() => {
       if (this.runtimeInspectionRefresh === refresh) this.runtimeInspectionRefresh = undefined;
@@ -163,12 +171,31 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
     return this.runtimeInspection(active);
   }
 
+  async getSessionCacheSettings() {
+    return getSessionCacheSettings(this.requireActive().session);
+  }
+
+  async setSessionCacheSettings(patch: SessionCacheSettingsPatch): Promise<RuntimeInspectionSnapshot> {
+    const active = this.requireActive();
+    setSessionCacheSettings(active.session, patch);
+    await active.session.settingsManager.flush();
+    const inspection = this.runtimeInspection(active);
+    if (this.active === active) this.emitEvent({ type: "runtime_inspection_updated", inspection });
+    return inspection;
+  }
+
   async setSessionSystemPrompt(prompt?: string): Promise<RuntimeInspectionSnapshot> {
     const active = this.requireActive();
+    if (active.role === "chief") throw new Error("工作区总管使用固定的总管角色提示词，不能覆盖。");
     active.bridgeState = await this.runtimeBridgeRpc("set-system-prompt", { prompt });
     const inspection = this.runtimeInspection(active);
     this.emitEvent({ type: "runtime_inspection_updated", inspection });
     return inspection;
+  }
+
+  async setDraftAgentMode(agentMode: AgentMode): Promise<void> {
+    const active = this.requireActive();
+    active.bridgeState = await this.runtimeBridgeRpc("set-agent-mode", { agentMode });
   }
 
   async setSessionSkillEnabled(filePath: string, enabled: boolean): Promise<RuntimeInspectionSnapshot> {
@@ -260,26 +287,7 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
     throw new Error(ORIGINAL_SESSION_MUTATION_UNSUPPORTED);
   }
 
-  protected async mcpSensitiveValues(cwd?: string): Promise<string[]> {
-    const configuration = await this.getMcpConfiguration(cwd);
-    const secrets: string[] = bundledBrowserSensitiveValues();
-    for (const server of configuration.servers) {
-      for (const [key, value] of [...Object.entries(server.env), ...Object.entries(server.headers)]) {
-        if (sensitiveConfigurationKey(key) && value && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(value)) secrets.push(value);
-      }
-      if (server.url) {
-        try {
-          const parsed = new URL(server.url);
-          if (parsed.username) secrets.push(decodeURIComponent(parsed.username));
-          if (parsed.password) secrets.push(decodeURIComponent(parsed.password));
-          for (const [key, value] of parsed.searchParams) if (sensitiveConfigurationKey(key) && value) secrets.push(value);
-        } catch {
-          // Invalid URLs are rejected when saved; imported malformed entries have no safe structured secrets to inspect.
-        }
-      }
-    }
-    return secrets;
-  }
+  protected abstract readMcpConfiguration(cwd: string | undefined, settings: boolean): Promise<McpConfigurationSnapshot>;
 
   /**
    * What was last reported as wrong, so a steady failure is logged once.
@@ -316,30 +324,37 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
     });
   }
 
-  /**
-   * CoilCoil's MCP client, owned by the runtime rather than by a session.
-   *
-   * This is the whole point of dropping pi-mcp-adapter. That adapter was a Pi
-   * extension, so everything about MCP lived inside a conversation: with no
-   * session open the settings panel could not report a status, could not
-   * connect, and answered 请先打开项目并创建会话 to someone who only wanted to
-   * check a server. One manager per runtime is up whenever the app is.
-   */
-  protected mcpManager(): McpManager {
-    if (this.mcpManagerInstance) return this.mcpManagerInstance;
-    this.mcpManagerInstance = this.createMcpManager(async () => {
-      const configured = (await this.getMcpConfiguration(this.active?.cwd)).servers;
-      // The browser's definition follows the active session; ordinary MCPs come from its workspace.
-      const browser = bundledBrowserServerConfiguration(process.env, this.active?.session.sessionId);
-      return browser ? [...withoutRivalBrowserConfigurations(configured), browser] : configured;
-    });
-    void this.mcpManagerInstance.warmUpConnections().catch(() => undefined);
-    return this.mcpManagerInstance;
+  // The extension is installed before active exists. Give its first discovery
+  // the workspace and browser scope of the session being installed.
+  private mcpWorkspace?: string;
+  private mcpBrowserScope?: string;
+
+  protected mcpManager(cwd?: string, browserScopeId?: string): McpManager {
+    const workspace = cwd ? this.mcpCwd(cwd) : undefined;
+    if (workspace && this.mcpWorkspace && workspace !== this.mcpWorkspace) {
+      // A sessionless settings panel owns one workspace at a time. Never keep
+      // dormant clients for every project the user has browsed.
+      void this.mcpManagerInstance?.close().catch(() => undefined);
+      this.mcpManagerInstance = undefined;
+    }
+    if (workspace) this.mcpWorkspace = workspace;
+    if (browserScopeId) this.mcpBrowserScope = browserScopeId;
+    const currentWorkspace = () => this.active?.cwd ?? this.mcpWorkspace;
+    return this.mcpManagerInstance ??= this.createMcpManager(async () => {
+      const configured = (await this.readMcpConfiguration(currentWorkspace(), false)).servers;
+      return this.withBrowser(configured);
+    }, currentWorkspace);
   }
 
-  private createMcpManager(loadServers: () => Promise<McpServerConfiguration[]>): McpManager {
+  private withBrowser(configured: McpServerConfiguration[]): McpServerConfiguration[] {
+    const browser = bundledBrowserServerConfiguration(process.env, this.active?.session.sessionId ?? this.mcpBrowserScope);
+    return browser ? [...withoutRivalBrowserConfigurations(configured), browser] : configured;
+  }
+
+  private createMcpManager(loadServers: () => Promise<McpServerConfiguration[]>, workspace = () => this.active?.cwd): McpManager {
     return new McpManager({
       loadServers,
+      workspace,
       store: new McpCredentialStore(defaultCredentialFile(this.agentDir)),
       diagnosticContext: () => ({ sessionId: this.active?.session.sessionId, sessionPath: this.active?.session.sessionFile, cwd: this.active?.cwd }),
       diagnostic: (level, event, data, error) => {
@@ -369,10 +384,10 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
       manager = this.externalMcpManagers.get(cwd)!;
       if (!manager) {
         manager = this.createMcpManager(async () => {
-          const configured = (await this.getMcpConfiguration(cwd)).servers;
+          const configured = (await this.readMcpConfiguration(cwd, false)).servers;
           const browser = bundledBrowserServerConfiguration(process.env, cwd);
           return browser ? [...withoutRivalBrowserConfigurations(configured), browser] : configured;
-        });
+        }, () => cwd);
         this.externalMcpManagers.set(cwd, manager);
       }
     }
@@ -385,19 +400,31 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
     try {
       if (request.action === "tools") {
         const result = await manager.serverTools(request.server);
-        return result.failure ? { ...result, failure: redactSensitiveText(result.failure, await this.mcpSensitiveValues(cwd)) } : result;
+        return result.failure ? { ...result, failure: redactSensitiveText(result.failure, mcpSensitiveValues((await this.readMcpConfiguration(cwd, false)).servers)) } : result;
       }
       if (request.server === "coilcoil-browser") await requireBundledBrowserAvailable(signal);
       const result = await manager.callTool(request.server, request.tool, request.args, signal, { cwd,
         ...(this.active?.cwd === cwd ? { sessionId: this.active.session.sessionId, sessionPath: this.active.session.sessionFile } : { sessionId: undefined, sessionPath: undefined }) });
       return request.server === "coilcoil-browser" ? redactSensitiveValue(result, bundledBrowserSensitiveValues()) : result;
     } catch (error) {
-      throw new Error(redactSensitiveText(errorMessage(error), await this.mcpSensitiveValues(cwd)));
+      throw new Error(redactSensitiveText(errorMessage(error), mcpSensitiveValues((await this.readMcpConfiguration(cwd, false)).servers)));
     }
   }
 
-  async getMcpStatus(): Promise<McpRuntimeStatus> {
-    const status = await this.mcpManager().status();
+  async getMcpSettings(cwd?: string): Promise<{ configuration: McpConfigurationSnapshot; status: McpRuntimeStatus }> {
+    const manager = this.mcpManager(cwd);
+    let configuration: McpConfigurationSnapshot | undefined;
+    const status = await manager.status(async () => {
+      configuration = await this.getMcpConfiguration(cwd ?? this.active?.cwd);
+      return this.withBrowser(configuration.servers.map(connectionDefinition));
+    });
+    if (!configuration) throw new Error("MCP 管理器已关闭。");
+    this.recordMcpTrouble(status.servers);
+    return { configuration, status };
+  }
+
+  async getMcpStatus(cwd?: string): Promise<McpRuntimeStatus> {
+    const status = await this.mcpManager(cwd).status();
     this.recordMcpTrouble(status.servers);
     return status;
   }
@@ -412,15 +439,26 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
   private async mcpAction(
     mode: string,
     server: string,
-    run: () => Promise<McpServerRuntimeStatus>,
+    run: (manager: McpManager, load: McpManagerOptions["loadServers"]) => Promise<McpServerRuntimeStatus>,
     describe: (status: McpServerRuntimeStatus) => string,
+    cwd?: string,
   ): Promise<McpActionResult> {
-    const secrets = await this.mcpSensitiveValues();
+    const manager = this.mcpManager(cwd);
+    let servers: McpServerConfiguration[] | undefined;
+    const load = async () => {
+      servers = (await this.readMcpConfiguration(cwd ?? this.active?.cwd, false)).servers;
+      return this.withBrowser(servers);
+    };
     try {
-      const outcome = await run();
-      const status = await this.getMcpStatus();
+      // Auth completion resumes a live flow; unlike connect/logout it doesn't
+      // initiate a config read. Reconcile before exchanging the code.
+      if (mode.startsWith("auth-")) await manager.status(load);
+      const outcome = await run(manager, load);
+      const status = manager.currentStatus();
+      this.recordMcpTrouble(status.servers);
       if (outcome.status === "failed") {
-        const failure = this.mcpManager().failure(server);
+        const failure = manager.failure(server);
+        const secrets = mcpSensitiveValues(servers ?? []);
         const message = redactSensitiveText(failure ?? `MCP Server「${server}」连不上。`, secrets);
         return { text: message, details: { mode, error: "connect_failed", message, server }, status };
       }
@@ -432,19 +470,19 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
       }
       return { text: describe(outcome), details: { mode, server, status: outcome.status }, status };
     } catch (error) {
-      const message = redactSensitiveText(errorMessage(error), secrets);
+      const message = redactSensitiveText(errorMessage(error), mcpSensitiveValues(servers ?? []));
       this.log.error("mcp", "mcp_action_failed", message, { mode, server });
       return { text: message, details: { mode, error: "action_failed", message, server } };
     }
   }
 
-  async connectMcpServer(name: string): Promise<McpActionResult> {
+  async connectMcpServer(name: string, cwd?: string): Promise<McpActionResult> {
     if (!name.trim()) throw new Error("缺少 MCP Server 名称。");
     const server = name.trim();
     return this.mcpAction(
       "connect",
       server,
-      () => this.mcpManager().connect(server),
+      (manager, load) => manager.connect(server, load),
       (status) => status.status === "connected"
         ? `${server} 已连接${status.toolCount ? ` · ${status.toolCount} 个工具` : ""}`
         : status.status === "needs-auth"
@@ -452,6 +490,7 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
           : status.status === "disabled"
             ? `${server} 已停用。`
             : `${server} 未连接。`,
+      cwd,
     );
   }
 
@@ -462,16 +501,20 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
    * an approval that comes back faster than the renderer can call
    * `awaitMcpAuth` is still captured rather than dropped.
    */
-  async startMcpAuth(name: string): Promise<McpActionResult> {
+  async startMcpAuth(name: string, cwd?: string): Promise<McpActionResult> {
     if (!name.trim()) throw new Error("缺少 MCP Server 名称。");
     const server = name.trim();
-    const secrets = await this.mcpSensitiveValues();
+    const manager = this.mcpManager(cwd);
+    let servers: McpServerConfiguration[] = [];
     try {
-      const started = await this.mcpManager().startAuth(server);
+      const started = await manager.startAuth(server, async () => {
+        servers = (await this.readMcpConfiguration(cwd ?? this.active?.cwd, false)).servers;
+        return this.withBrowser(servers);
+      });
       /* 回调端口退了一格就记一笔。退一格本身不致命，但后果是隐形的：这次注册给
          授权服务器的回调地址会被永久记住，等首选端口空出来就再也对不上——brain
          那台就是这么钉死在 7843 上的，从头到尾没有一处说过。 */
-      const callback = this.mcpManager().authCallbackDiagnostics();
+      const callback = manager.authCallbackDiagnostics();
       if (callback.fellBackFrom !== undefined) {
         this.log.warn("mcp", "auth_callback_port_fallback", {
           server,
@@ -482,9 +525,10 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
       } else {
         this.log.info("mcp", "auth_callback_port", { server, port: callback.port });
       }
-      const status = await this.getMcpStatus();
+      const status = manager.currentStatus();
+      this.recordMcpTrouble(status.servers);
       if (started.error) {
-        const message = redactSensitiveText(started.error, secrets);
+        const message = redactSensitiveText(started.error, mcpSensitiveValues(servers));
         return { text: message, details: { mode: "auth-start", error: "auth_start_failed", message, server }, status };
       }
       if (started.authenticated) {
@@ -501,39 +545,24 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
         status,
       };
     } catch (error) {
-      const message = redactSensitiveText(errorMessage(error), secrets);
+      const message = redactSensitiveText(errorMessage(error), mcpSensitiveValues(servers));
       this.log.error("mcp", "mcp_auth_start_failed", message, { server });
       return { text: message, details: { mode: "auth-start", error: "auth_start_failed", message, server } };
     }
   }
 
-  /**
-   * Wait for the browser to come back, and say so out loud either way.
-   *
-   * The outcome used to be visible only inside the dialog that started it. A
-   * login takes as long as the identity provider takes, the dialog is a status
-   * view the user is free to close, and a result nobody sees is the same as no
-   * result — the user concluded the callback had never arrived when in fact it
-   * had, twice.
-   */
-  /**
-   * 只等浏览器那一半，回来就返回。
-   *
-   * 换令牌和重连由 `finishMcpAuth` 接着做。分开是为了界面：合成一次请求的时候，
-   * 对话框在浏览器早就回调完之后还挂着「等待浏览器完成授权…」，用户盯着一个已经
-   * 结束的步骤发呆。
-   */
-  async awaitMcpAuthCallback(name: string): Promise<McpActionResult> {
+  /** Report the redirect immediately, before token exchange and discovery. */
+  async awaitMcpAuthCallback(name: string, cwd?: string): Promise<McpActionResult> {
     if (!name.trim()) throw new Error("缺少 MCP Server 名称。");
     const server = name.trim();
     const startedAt = Date.now();
-    await this.mcpManager().awaitAuthCallback(server);
+    await this.mcpManager(cwd).awaitAuthCallback(server);
     this.log.info("mcp", "auth_callback_received", { server, waitedMs: Date.now() - startedAt });
     return { text: `${server} 的授权码已收到。` };
   }
 
   /** 换令牌、重连、列工具——浏览器那一半已经结束了。 */
-  async finishMcpAuth(name: string): Promise<McpActionResult> {
+  async finishMcpAuth(name: string, cwd?: string): Promise<McpActionResult> {
     if (!name.trim()) throw new Error("缺少 MCP Server 名称。");
     const server = name.trim();
     const startedAt = Date.now();
@@ -541,9 +570,11 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
       const result = await this.mcpAction(
         "auth-finish",
         server,
-        () => this.mcpManager().finishPendingAuth(server),
+        (manager) => manager.finishPendingAuth(server),
         () => `${server} 已完成认证。`,
+        cwd,
       );
+      if (result.details?.error) return result;
       this.log.info("mcp", "auth_finished", { server, elapsedMs: Date.now() - startedAt });
       this.emitEvent({ type: "runtime_notice", level: "success", message: `${server} 已完成认证。` });
       return result;
@@ -565,9 +596,10 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
       const result = await this.mcpAction(
         "auth-await",
         server,
-        () => this.mcpManager().awaitAuth(server),
+        (manager) => manager.awaitAuth(server),
         () => `${server} 已完成认证。`,
       );
+      if (result.details?.error) return result;
       this.emitEvent({ type: "runtime_notice", level: "success", message: `${server} 已完成认证。` });
       return result;
     } catch (error) {
@@ -581,29 +613,30 @@ export abstract class RuntimeInspectionMcp extends RuntimeSubagents {
   }
 
   /** Give up on a browser authorization the user walked away from. */
-  async cancelMcpAuth(name: string): Promise<McpActionResult> {
+  async cancelMcpAuth(name: string, cwd?: string): Promise<McpActionResult> {
     if (!name.trim()) throw new Error("缺少 MCP Server 名称。");
     const server = name.trim();
-    this.mcpManager().cancelAuth(server);
-    return { text: `${server} 的授权已取消。`, details: { mode: "auth-cancel", server }, status: await this.getMcpStatus() };
+    this.mcpManager(cwd).cancelAuth(server);
+    return { text: `${server} 的授权已取消。`, details: { mode: "auth-cancel", server }, status: await this.getMcpStatus(cwd) };
   }
 
-  async completeMcpAuth(name: string, input: string): Promise<McpActionResult> {
+  async completeMcpAuth(name: string, input: string, cwd?: string): Promise<McpActionResult> {
     if (!name.trim()) throw new Error("缺少 MCP Server 名称。");
     if (!input.trim()) throw new Error("缺少 OAuth 回调内容。");
     const server = name.trim();
     return this.mcpAction(
       "auth-complete",
       server,
-      () => this.mcpManager().completeAuth(server, input),
+      (manager) => manager.completeAuth(server, input),
       () => `${server} 已完成认证。`,
+      cwd,
     );
   }
 
-  async logoutMcpServer(name: string): Promise<McpActionResult> {
+  async logoutMcpServer(name: string, cwd?: string): Promise<McpActionResult> {
     if (!name.trim()) throw new Error("缺少 MCP Server 名称。");
     const server = name.trim();
-    const result = await this.mcpAction("logout", server, () => this.mcpManager().logout(server), () => `${server} 的登录信息已清除。`);
+    const result = await this.mcpAction("logout", server, (manager, load) => manager.logout(server, load), () => `${server} 的登录信息已清除。`, cwd);
     // The panel reports "signed out" off this flag rather than off the text.
     if (!result.details?.error) result.details = { ...result.details, loggedOut: true };
     return result;

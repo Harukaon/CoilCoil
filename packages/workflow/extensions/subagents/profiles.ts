@@ -203,14 +203,15 @@ export function formatCustomProfiles(
  */
 export function formatProfileCatalog(
   profiles: Map<string, SubagentProfile>,
-  resolveModel?: (profile: SubagentProfile) => string | undefined,
+  resolveModel?: (profile: SubagentProfile) => string | { error: string } | undefined,
 ): string {
   if (profiles.size === 0) return "当前没有可用的子 Agent profile。";
   const lines = [...profiles.values()].map((profile) => {
     const model = resolveModel ? resolveModel(profile) : profile.model;
     const parts = [`- ${profile.name}`];
     if (profile.description) parts.push(`：${profile.description}`);
-    if (resolveModel && !model) parts.push("（⚠ 未配置模型，当前不可用）");
+    if (typeof model === "object") parts.push(`（不可用：${model.error}）`);
+    else if (resolveModel && !model) parts.push("（⚠ 未配置模型，当前不可用）");
     else if (model) parts.push(`（模型 ${model}）`);
     if (profile.tools?.length) parts.push(`（工具 ${profile.tools.join("/")}）`);
     return parts.join("");

@@ -41,9 +41,10 @@ export function nextSelectionAfterArchive(
   previous: readonly SessionSummary[],
   archivedPath: string,
 ): SessionSummary | undefined {
-  const index = previous.findIndex((session) => session.path === archivedPath);
+  const workers = previous.filter((session) => session.role !== "chief");
+  const index = workers.findIndex((session) => session.path === archivedPath);
   if (index === -1) return undefined;
-  const remaining = previous.filter((session) => session.path !== archivedPath);
+  const remaining = workers.filter((session) => session.path !== archivedPath);
   if (!remaining.length) return undefined;
   return remaining[Math.min(index, remaining.length - 1)];
 }
@@ -59,7 +60,7 @@ export function collectPinnedSessions(
   sessionsByProject: Record<string, SessionSummary[]>,
 ): PinnedSessionEntry[] {
   return projects.flatMap((project) => (sessionsByProject[project.path] ?? [])
-    .filter((session) => session.pinned)
+    .filter((session) => session.pinned && session.role !== "chief")
     .map((session) => ({ project, session })))
     .sort((left, right) => Date.parse(right.session.pinnedAt ?? right.session.updatedAt) - Date.parse(left.session.pinnedAt ?? left.session.updatedAt));
 }
@@ -161,7 +162,7 @@ export function visibleProjectSessions(
   sessions: readonly SessionSummary[],
   limit: number,
 ): ProjectSessionVisibility {
-  const plain = sessions.filter((session) => !session.pinned);
+  const plain = sessions.filter((session) => !session.pinned && session.role !== "chief");
   const rows = plain.slice(0, Math.max(0, limit));
   return { rows, hiddenCount: plain.length - rows.length, plainTotal: plain.length };
 }

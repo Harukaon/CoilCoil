@@ -100,6 +100,17 @@ test("配置文件坏了就当没配，总结继续跑在会话模型上", (cont
   assert.throws(() => writeSummarizationModelConfiguration(agentDir, { model: 1 } as never), /配置无效/);
 });
 
+test("连续清理上限可以设为零，旧版只保存模型时保留已有上限", (context) => {
+  const dir = withRoot("coilcoil-cleanup-limit-", context);
+  writeSummarizationModelConfiguration(dir, { model: "", maxConsecutiveCleanups: 0 });
+  const updated = writeSummarizationModelConfiguration(dir, { model: "openai/test" });
+  assert.deepEqual(updated, { model: "openai/test", maxConsecutiveCleanups: 0 });
+  for (const limit of [-1, 0.5, 4, NaN]) {
+    assert.throws(() => writeSummarizationModelConfiguration(dir, { model: "", maxConsecutiveCleanups: limit }), /连续清理/);
+  }
+  assert.deepEqual(readSummarizationModelConfiguration(dir), updated);
+});
+
 test("配了总结模型，压缩就跑在它上面，对话模型一动不动", async (context) => {
   const harness = createHarness(withRoot("coilcoil-summary-apply-", context));
 

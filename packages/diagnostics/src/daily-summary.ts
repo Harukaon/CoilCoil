@@ -30,7 +30,7 @@ const SUMMARY_VERSION = 1;
 /** Distinct keys kept per map per day; beyond it everything lands in `other`. */
 const MAX_KEYS = 2_000;
 const MAX_ERROR_MESSAGES = 200;
-const NUMERIC_FIELD = /(Ms|Tokens|Bytes)$|^(cost|tokensBefore|toolCalls|attempt)$/;
+const NUMERIC_FIELD = /(Ms|Tokens|Bytes|Percent|MB)$|^(cost|tokensBefore|toolCalls|attempt|averageTokensPerSecond)$/;
 
 export interface NumberStat {
   n: number;
@@ -91,6 +91,8 @@ function text(value: unknown): string | undefined {
 function dimensionOf(entry: DiagnosticLogEntry): string | undefined {
   const data = (entry.data ?? {}) as Record<string, unknown>;
   if (entry.scope === "tool") return text(data.name);
+  if (entry.scope === "command") return text(data.commandType);
+  if (entry.scope === "browser") return text(data.origin);
   if (entry.scope === "mcp" || entry.scope === "mcp-auth" || entry.event.startsWith("mcp_")) return text(data.server);
   const provider = text(data.provider);
   const model = text(data.model);

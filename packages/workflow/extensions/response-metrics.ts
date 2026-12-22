@@ -6,7 +6,9 @@ import { recordCoilUsage } from "./usage-ledger.js";
 
 interface ResponseTiming {
   requestStartedAt: number;
+  generationStartedAt?: number;
   firstTokenAt?: number;
+  streamedThinkingChars: number;
 }
 
 interface ConversationTiming {
@@ -16,6 +18,8 @@ interface ConversationTiming {
 interface ResponseMetricsEntry {
   requestId: string;
   firstTokenMs?: number;
+  generationStartMs?: number;
+  hiddenReasoning?: boolean;
   averageTokensPerSecond?: number;
   inputTokens: number;
   outputTokens: number;
@@ -59,6 +63,10 @@ function formatTokens(tokens: number): string {
   return `${Math.round(tokens / 1_000)}k`;
 }
 
+function isStreamStart(type: string): boolean {
+  return type === "thinking_start" || type === "text_start" || type === "toolcall_start";
+}
+
 function isTokenDelta(type: string, delta: unknown): boolean {
   return (
     (type === "text_delta" ||
@@ -80,14 +88,20 @@ export default function responseMetricsExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("before_provider_request", () => {
-    current = { requestStartedAt: performance.now() };
+    current = { requestStartedAt: performance.now(), streamedThinkingChars: 0 };
   });
 
   pi.on("message_update", (event) => {
-    if (!current || current.firstTokenAt !== undefined) return;
+    if (!current) return;
     const streamEvent = event.assistantMessageEvent;
     const delta = "delta" in streamEvent ? streamEvent.delta : undefined;
-    if (isTokenDelta(streamEvent.type, delta)) {
+    if (streamEvent.type === "thinking_delta" && typeof delta === "string") {
+      current.streamedThinkingChars += delta.trim().length;
+    }
+    if (current.generationStartedAt === undefined && (isStreamStart(streamEvent.type) || isTokenDelta(streamEvent.type, delta))) {
+      current.generationStartedAt = performance.now();
+    }
+    if (current.firstTokenAt === undefined && isTokenDelta(streamEvent.type, delta)) {
       current.firstTokenAt = performance.now();
     }
   });
@@ -97,14 +111,32 @@ export default function responseMetricsExtension(pi: ExtensionAPI): void {
 
     const endedAt = performance.now();
     const outputTokens = event.message.usage.output;
+    const reasoningTokens = typeof event.message.usage.reasoning === "number" && Number.isSafeInteger(event.message.usage.reasoning)
+      ? event.message.usage.reasoning
+      : 0;
     const firstTokenAt = current.firstTokenAt;
+    const generationStartedAt = current.generationStartedAt;
     const totalMs = Math.max(0, endedAt - current.requestStartedAt);
     const firstTokenMs = firstTokenAt === undefined ? undefined : firstTokenAt - current.requestStartedAt;
-    const averageTokensPerSecond = outputTokensPerSecond(outputTokens, totalMs, firstTokenMs);
+    const generationStartMs = generationStartedAt === undefined ? undefined : generationStartedAt - current.requestStartedAt;
+    // Detect unstreamed/redacted reasoning tokens when the stream did not open
+    // an earlier thinking block before the visible tail arrived.
+    const capturedEarlierThinkingStart = generationStartMs !== undefined
+      && firstTokenMs !== undefined
+      && firstTokenMs - generationStartMs >= 250;
+    const hiddenReasoning = reasoningTokens >= 50
+      && current.streamedThinkingChars < Math.max(20, reasoningTokens * 0.5)
+      && !capturedEarlierThinkingStart;
+    const averageTokensPerSecond = outputTokensPerSecond(outputTokens, totalMs, firstTokenMs, {
+      generationStartMs,
+      hiddenReasoning,
+    });
 
     const metrics: ResponseMetricsEntry = {
       requestId: randomUUID(),
       firstTokenMs,
+      ...(generationStartMs !== undefined && generationStartMs !== firstTokenMs ? { generationStartMs } : {}),
+      ...(hiddenReasoning ? { hiddenReasoning: true } : {}),
       averageTokensPerSecond,
       inputTokens: event.message.usage.input,
       outputTokens,
@@ -125,6 +157,8 @@ export default function responseMetricsExtension(pi: ExtensionAPI): void {
       timestamp: event.message.timestamp ?? metrics.timestamp, project: ctx.cwd,
       provider: event.message.provider, model: event.message.responseModel ?? event.message.model, usage: event.message.usage,
       filePath: ctx.sessionManager.getSessionFile(), durationMs: totalMs, firstTokenMs,
+      generationStartMs: generationStartMs !== undefined && generationStartMs !== firstTokenMs ? generationStartMs : undefined,
+      hiddenReasoning: hiddenReasoning || undefined,
       tokensPerSecond: averageTokensPerSecond,
     });
 

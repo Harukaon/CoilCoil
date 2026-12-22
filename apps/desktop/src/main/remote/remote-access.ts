@@ -212,8 +212,12 @@ export class RemoteAccessController {
   }
 
   /** Forward a main-process push to whoever is holding the remote control. */
-  broadcast(channel: string, payload: unknown): void {
-    this.server?.broadcast(channel, payload);
+  broadcast(channel: string, payload: unknown, ownerId?: string): void {
+    this.server?.broadcast(channel, payload, ownerId);
+  }
+
+  hasClient(ownerId: string): boolean {
+    return this.server?.hasClient(ownerId) ?? false;
   }
 
   /** Invalidate the current code without touching devices already paired. */

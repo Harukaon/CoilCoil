@@ -106,7 +106,9 @@ export const TiptapPromptEditor = forwardRef<TiptapPromptEditorHandle, TiptapPro
     },
     onUpdate: ({ editor: current }) => {
       if (composingRef.current) return;
-      onChangeRef.current(toDocument(current.getJSON()));
+      const next = toDocument(current.getJSON());
+      if (promptDocumentSignature(next) === promptDocumentSignature(documentRef.current)) return;
+      onChangeRef.current(next);
     },
   });
 
@@ -120,7 +122,7 @@ export const TiptapPromptEditor = forwardRef<TiptapPromptEditorHandle, TiptapPro
     const current = tiptapToPromptDocument(editor.getJSON(), documentValue, knownPartsRef.current).document;
     if (promptDocumentSignature(current) === promptDocumentSignature(documentValue)) return;
     const { from, to } = editor.state.selection;
-    editor.commands.setContent(next);
+    editor.commands.setContent(next, { emitUpdate: false });
     try {
       const end = editor.state.doc.content.size - 1;
       const at = Math.max(1, Math.min(Math.max(from, to), end));

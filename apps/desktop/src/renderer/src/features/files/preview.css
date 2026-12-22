@@ -44,11 +44,29 @@
    ground is what separates it from the grey read-only preview. */
 .text-editor { display: block; width: 100%; height: 100%; min-height: 0; padding: 14px 16px; border: 0; outline: none; resize: none; color: hsl(var(--th) var(--ts) var(--l-157)); background: hsl(var(--th) var(--ts) var(--l-1000)); font: 10px/1.65 var(--font-mono, "SFMono-Regular", Consolas, monospace); tab-size: 2; white-space: pre; overflow-wrap: normal; }
 .text-preview { min-width: max-content; min-height: 100%; margin: 0; padding: 14px 16px; color: hsl(var(--th) var(--ts) var(--l-202)); background: hsl(var(--th) var(--ts) var(--l-969)); font: 10px/1.65 var(--font-mono, "SFMono-Regular", Consolas, monospace); tab-size: 2; white-space: pre; }
-.preview-markdown { width: min(760px, calc(100% - 28px)); margin: 0 auto; padding: 18px 0 44px; font-size: 11px; }
-.preview-markdown table { display: block; max-width: 100%; overflow-x: auto; white-space: nowrap; }
+.preview-markdown { width: min(760px, calc(100% - 48px)); margin: 0 auto; padding: 28px 0 64px; font-size: 13.5px; line-height: 1.8; letter-spacing: 0.01em; }
+.preview-markdown p, .preview-markdown ul, .preview-markdown ol, .preview-markdown blockquote, .preview-markdown pre, .preview-markdown .markdown-table-scroll, .preview-markdown .markdown-code-block, .preview-markdown .markdown-html-widget { margin: 0 0 16px; }
+.preview-markdown h1 { margin: 28px 0 14px; padding-bottom: 8px; border-bottom: 1px solid hsl(var(--th) var(--ts) var(--l-886)); font-size: 21px; line-height: 1.35; }
+.preview-markdown h2 { margin: 26px 0 12px; padding-bottom: 6px; border-bottom: 1px solid hsl(var(--th) var(--ts) var(--l-908)); font-size: 17.5px; line-height: 1.35; }
+.preview-markdown h3 { margin: 22px 0 10px; font-size: 15.5px; line-height: 1.4; }
+.preview-markdown h4 { margin: 18px 0 8px; font-size: 14px; font-weight: 600; line-height: 1.45; }
+.preview-markdown ul, .preview-markdown ol { padding-left: 24px; }
+.preview-markdown li { margin: 0; }
+.preview-markdown li + li { margin-top: 7px; }
+.preview-markdown li > p { margin-bottom: 6px; }
+.preview-markdown li > p:last-child { margin-bottom: 0; }
+.preview-markdown li > ul, .preview-markdown li > ol { margin: 6px 0 4px; }
+.preview-markdown blockquote { padding: 8px 14px; border-left: 3px solid hsl(var(--th) var(--ts) var(--l-790)); border-radius: 0 var(--radius-md) var(--radius-md) 0; background: hsl(var(--th) var(--ts) var(--l-943)); }
+.preview-markdown blockquote > :last-child { margin-bottom: 0; }
+.preview-markdown hr { margin: 24px 0; border: 0; border-top: 1px solid hsl(var(--th) var(--ts) var(--l-878)); }
+.preview-markdown pre { padding: 14px 16px; line-height: 1.65; }
+.preview-markdown table { width: max-content; min-width: 100%; margin: 0; border-collapse: collapse; font-size: 12.5px; line-height: 1.6; }
+.preview-markdown th { background: hsl(var(--th) var(--ts) var(--l-935)); font-weight: 600; }
+.preview-markdown th, .preview-markdown td { padding: 8px 12px; }
 .html-preview-shell { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: hsl(var(--th) var(--ts) var(--l-1000)); }
 .html-preview { display: block; min-height: 0; border: 0; background: hsl(var(--th) var(--ts) var(--l-1000)); transform-origin: left top; }
 .pdf-preview { display: block; width: 100%; height: 100%; min-height: 0; border: 0; background: hsl(var(--th) var(--ts) var(--l-1000)); }
+.video-preview { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; background: #101010; }
 .image-preview-shell { display: grid; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: auto; place-items: center; padding: 16px; background: hsl(var(--th) var(--ts) var(--l-939)); }
 .image-preview { display: block; max-width: 100%; max-height: 100%; object-fit: contain; border: 1px solid hsl(var(--th) var(--ts) var(--l-861)); background: hsl(var(--th) var(--ts) var(--l-1000)); box-shadow: 0 2px 8px rgb(30 30 27 / 8%); }
 .inline-preview-editing { margin-right: auto; color: var(--c-green-text); }

@@ -49,9 +49,7 @@ export async function run({ app, page, ui, site, check, shot, remotePort }) {
   await remote.locator(".agent-mode", { hasText: "Mock 1" }).first().waitFor({ timeout: 60_000 });
   // 后台窗口里 Playwright 的鼠标点击等不到「可点」状态，直接触发这一行的点击。
   await remote.locator(".sidebar .conversation-row", { hasText: "实时" }).first().evaluate((row) => row.click());
-  await remote.waitForTimeout(1500);
-  await web.openBrowserPanel();
-  check("网页版：标签条上有 Agent 开的页面", await web.waitFor(() => hasTab(web, "page-form")), JSON.stringify(await web.browserTabs()));
+  check("网页版：切回已有会话自动恢复网页标签，无需再开一张空白页", await web.waitFor(() => hasTab(web, "page-form")), JSON.stringify(await web.browserTabs()));
   check("网页版：Agent 页面的画面出来了，不是一直「正在读取」", await web.waitFor(() => showsAgentPage(remote, "page-form"), 15_000));
 
   // 4. 两边都开着时 Agent 再开一张：两边都要自己跟上。

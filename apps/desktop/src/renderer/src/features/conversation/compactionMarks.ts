@@ -35,13 +35,8 @@ export interface CompactionMark {
   freedTokens?: number;
   /** How many clearing passes this one rule stands for. */
   passes?: number;
-  /**
-   * Layer 2 only: whether the rule really sits at the cut point.
-   *
-   * False when the kept entry could not be found among the messages, in which
-   * case the rule is placed by time and says nothing about "above the line".
-   */
-  atCutPoint?: boolean;
+  consecutiveCleanups?: number;
+  maxConsecutiveCleanups?: number;
   tokensBefore?: number;
   tokensAfter?: number;
   summary?: string;
@@ -59,8 +54,8 @@ export interface CompactionMark {
   retryMaxAttempts?: number;
 }
 
-/** Half a step before an entry, so the mark lands between two of them. */
-const BEFORE = 0.5;
+/** Half a step on either side of an entry lands between consecutive orders. */
+const HALF_STEP = 0.5;
 
 /**
  * One place in the transcript: what its counter says, and when it happened.
@@ -72,7 +67,7 @@ const BEFORE = 0.5;
  * before, and the rule landed on top of it because the last message was older
  * still. 「怎么可能会有模型继续在运行命令呢」.
  */
-interface Anchor { order: number; timestamp: number }
+interface Anchor { order: number; timestamp: number; entryId?: string }
 
 /** Everything a mark can be placed against, in transcript order. */
 export function timelineAnchors(
@@ -80,8 +75,8 @@ export function timelineAnchors(
   tools: readonly ToolRun[] = [],
 ): Anchor[] {
   const anchors: Anchor[] = [
-    ...messages.map((message) => ({ order: message.order, timestamp: message.timestamp })),
-    ...tools.map((tool) => ({ order: tool.order, timestamp: tool.startedAt })),
+    ...messages.map((message) => ({ order: message.order, timestamp: message.timestamp, entryId: message.entryId })),
+    ...tools.map((tool) => ({ order: tool.order, timestamp: tool.startedAt, entryId: tool.entryId })),
   ];
   return anchors.sort((left, right) => left.order - right.order);
 }
@@ -95,9 +90,9 @@ export function timelineAnchors(
  * as well as the messages.
  */
 function orderBefore(anchors: readonly Anchor[], anchor: Anchor | undefined): number {
-  if (anchor) return anchor.order - BEFORE;
+  if (anchor) return anchor.order - HALF_STEP;
   const last = anchors.at(-1);
-  return last ? last.order + BEFORE : 0;
+  return last ? last.order + HALF_STEP : 0;
 }
 
 /** The first entry at or after a moment in time. */
@@ -110,6 +105,18 @@ function summaryStatus(status: RuntimeSummaryEvent["status"]): CompactionMark["s
   return status === "succeeded" ? "done" : "failed";
 }
 
+/** Older runtimes sent the whole cleaned transcript without the layer metadata. */
+export function isToolCleanup(event: RuntimeSummaryEvent): boolean {
+  return event.kind === "compaction" && (event.layer === 1
+    || (event.layer === undefined && Boolean(event.summary?.startsWith("<!-- coilcoil:cleaned-transcript -->"))));
+}
+
+export function cleanupCountLabel({ consecutiveCleanups: count, maxConsecutiveCleanups: max }:
+  Pick<RuntimeSummaryEvent, "consecutiveCleanups" | "maxConsecutiveCleanups">): string {
+  if (count) return `连续 ${count}${max ? `/${max}` : ""} 次`;
+  return max ? `最多连续 ${max} 次` : "";
+}
+
 export function buildCompactionMarks(
   messages: readonly ChatMessage[],
   summaryEvents: readonly RuntimeSummaryEvent[] = [],
@@ -117,30 +124,38 @@ export function buildCompactionMarks(
   tools: readonly ToolRun[] = [],
 ): CompactionMark[] {
   const marks: CompactionMark[] = [];
+  if (!summaryEvents.length && !clearings.length) return marks;
   const anchors = timelineAnchors(messages, tools);
+  // All parallel calls belong to one assistant entry. Keep its last card.
+  const lastOrderByEntry = new Map<string, number>();
+  for (const item of anchors) if (item.entryId) lastOrderByEntry.set(item.entryId, item.order);
 
   for (const event of summaryEvents) {
     // Only compactions of the branch being shown. A summary from an abandoned
     // branch describes messages this transcript never contained.
     if (event.kind !== "compaction" || !event.active) continue;
-    const keptMessage = event.firstKeptEntryId
-      ? messages.find((message) => message.entryId === event.firstKeptEntryId)
-      : undefined;
-    const kept = keptMessage ? { order: keptMessage.order, timestamp: keptMessage.timestamp } : undefined;
-    const anchor = kept ?? firstAfter(anchors, event.timestamp);
+    // firstKeptEntryId describes the retained context, often many turns earlier.
+    // Until live calls get their persisted IDs, a call already visible in the
+    // same millisecond as compaction_start belongs above the running divider.
+    const previous = event.previousEntryId ? lastOrderByEntry.get(event.previousEntryId) : undefined;
+    const order = previous !== undefined
+      ? previous + HALF_STEP
+      : orderBefore(anchors, firstAfter(anchors, event.timestamp + (event.status === "running" ? 1 : 0)));
+    const cleanup = isToolCleanup(event);
     marks.push({
       id: event.id,
-      layer: 2,
-      order: orderBefore(anchors, anchor),
+      layer: cleanup ? 1 : 2,
+      order,
       at: event.timestamp,
       status: summaryStatus(event.status),
       error: event.error,
       retryAttempt: event.retryAttempt,
       retryMaxAttempts: event.retryMaxAttempts,
-      atCutPoint: Boolean(kept),
       tokensBefore: event.tokensBefore,
       tokensAfter: event.estimatedTokensAfter,
-      summary: event.summary,
+      summary: cleanup ? undefined : event.summary,
+      consecutiveCleanups: event.consecutiveCleanups,
+      maxConsecutiveCleanups: event.maxConsecutiveCleanups,
     });
   }
 
@@ -164,8 +179,9 @@ export function buildCompactionMarks(
   const merged: CompactionMark[] = [];
   for (const mark of marks) {
     const previous = merged.at(-1);
-    if (previous && previous.layer === 1 && mark.layer === 1 && previous.order === mark.order) {
-      previous.clearedResults = (previous.clearedResults ?? 0) + (mark.clearedResults ?? 0);
+    // Only legacy contextClearings carry counts. Each persisted compaction has its own cut and budget.
+    if (previous?.clearedResults !== undefined && mark.clearedResults !== undefined && previous.order === mark.order) {
+      previous.clearedResults += mark.clearedResults;
       previous.freedTokens = (previous.freedTokens ?? 0) + (mark.freedTokens ?? 0);
       previous.passes = (previous.passes ?? 1) + 1;
       previous.at = mark.at;
@@ -180,7 +196,11 @@ export function buildCompactionMarks(
 export function compactionMarkLabel(mark: CompactionMark): string {
   if (mark.status === "running") return "正在整理上下文…";
   if (mark.status === "failed") return "上下文整理失败";
-  if (mark.layer === 1) return `已清理 ${mark.clearedResults ?? 0} 条工具记录`;
+  if (mark.layer === 1) {
+    if (mark.clearedResults !== undefined) return `已清理 ${mark.clearedResults} 条工具记录`;
+    const count = cleanupCountLabel(mark);
+    return count ? `已清理工具输出 · ${count}` : "已清理工具输出";
+  }
   return "上下文已压缩";
 }
 
@@ -204,7 +224,7 @@ export function compactionSummaryPreview(summary: string | undefined): string | 
  * get a report.
  */
 export function compactionMarkDetail(mark: CompactionMark): string {
-  if (mark.layer === 1) {
+  if (mark.layer === 1 && mark.clearedResults !== undefined) {
     const freed = mark.freedTokens ? `，约省下 ${mark.freedTokens.toLocaleString()} tokens` : "";
     const passes = (mark.passes ?? 1) > 1 ? `（分 ${mark.passes} 次）` : "";
     return `上面较早的 ${mark.clearedResults ?? 0} 条工具调用，内容已从模型的上下文里移除${passes}${freed}。调过哪些工具还看得见，需要内容时模型会重新读一次。`;
@@ -228,11 +248,8 @@ export function compactionMarkDetail(mark: CompactionMark): string {
   const before = mark.tokensBefore?.toLocaleString();
   const after = mark.tokensAfter?.toLocaleString();
   const change = before && after ? `上下文从约 ${before} tokens 压到约 ${after} tokens。` : "";
-  // 「以上」这两个字只有当线确实落在切分点上才成立。落不上去的时候（保留的第一条
-  // 是一条不显示的元数据，找不到对应消息），线是按时间放的，就不能声称它上面的都
-  // 被折叠了——最近那几万 token 的原文其实照常发给模型。
-  const scope = mark.atCutPoint
-    ? "这条线以上的对话已折叠成一段摘要发给模型，线以下的原文照常。"
-    : "较早的对话已折叠成一段摘要发给模型，最近的原文照常。";
-  return `${change}${scope}原文都还在会话文件里，往上翻看得到。`.trim();
+  if (mark.layer === 1) {
+    return `${change}保留了较早的对话原文和工具调用记录，省略了大段工具输出。本次清理没有调用模型生成摘要。`;
+  }
+  return `${change}模型会收到较早的对话摘要和最近的对话原文。向上滚动仍可查看完整记录。`;
 }

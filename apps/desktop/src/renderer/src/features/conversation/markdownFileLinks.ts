@@ -58,6 +58,30 @@ function splitLocation(value: string): MarkdownFileTarget | undefined {
   return absoluteFilePath(path) ? { path, line, column } : undefined;
 }
 
+export interface MarkdownSessionTarget {
+  path?: string;
+  id?: string;
+}
+
+export function parseMarkdownSessionHref(href: string | undefined): MarkdownSessionTarget | undefined {
+  const value = href?.trim();
+  if (!value || !/^coilcoil-session:/i.test(value)) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "coilcoil-session:") return undefined;
+    const path = url.searchParams.get("path")?.trim() || undefined;
+    const id = url.searchParams.get("id")?.trim() || undefined;
+    if (path || id) return { path, id };
+    // Fallback for bare coilcoil-session://<encodedPathOrId>
+    const rawRest = value.replace(/^coilcoil-session:\/\//i, "").split(/[?#]/)[0]?.trim();
+    if (!rawRest || rawRest === "session") return undefined;
+    const decoded = decodePath(rawRest);
+    return absoluteFilePath(decoded) ? { path: decoded } : { id: decoded };
+  } catch {
+    return undefined;
+  }
+}
+
 export function parseMarkdownFileHref(href: string | undefined): MarkdownFileTarget | undefined {
   const value = href?.trim();
   if (!value) return undefined;

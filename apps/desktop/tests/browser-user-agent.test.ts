@@ -35,6 +35,8 @@ test("the Electron marker is the only thing removed from the user agent", () => 
 
 test("an app-name token is stripped too, and a clean user agent is left alone", () => {
   assert.equal(cleanUserAgent(`CoilCoil/1.4.0 ${ELECTRON_UA}`), CHROME_UA);
+  assert.equal(cleanUserAgent(`Spark Agent/0.1.0 ${ELECTRON_UA}`), CHROME_UA);
+  assert.equal(cleanUserAgent(`SparkAgent/0.1.0 ${ELECTRON_UA}`), CHROME_UA);
   assert.equal(cleanUserAgent(CHROME_UA), CHROME_UA);
 });
 

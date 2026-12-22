@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Copy, ExternalLink, FileText, Folder, FolderOpen, Layers, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, Copy, ExternalLink, FileText, Folder, FolderOpen, Layers, LoaderCircle, MessageSquare } from "lucide-react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -25,18 +25,30 @@ import type { PromptEditorHandle } from "../composer/PromptEditor";
 import { appendPromptImages, clipboardImage, imageDataUrl } from "../composer/promptImages";
 import { promptDocumentFromText, promptDocumentText, replaceTextRange } from "../composer/promptDocument";
 import { isPromptSendKey } from "../composer/promptKeyboard";
+import { filePreviewHint } from "../files/filePaths";
 import { inAppBrowserModifierLabel, markdownBrowserUrl } from "../browser/useInAppBrowserLinks";
 import { ConfirmDialog } from "../../ui/dialog";
 import { CollapsibleCodeBlock } from "./CollapsibleCodeBlock";
+import { HtmlWidgetCard } from "./HtmlWidgetCard";
+import { isHtmlWidgetClassName } from "./htmlWidget";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { copyPath, copyText, revealLabel, revealPath } from "../files/pathActions";
-import { markdownUrlTransform, parseMarkdownFileHref, type MarkdownFileTarget } from "./markdownFileLinks";
+import {
+  markdownUrlTransform,
+  parseMarkdownFileHref,
+  parseMarkdownSessionHref,
+  type MarkdownFileTarget,
+  type MarkdownSessionTarget,
+} from "./markdownFileLinks";
 import { useFileLinkKind } from "./fileLinkKinds";
 import { TerminalNoticeCard } from "./TerminalNoticeCard";
+import { SessionNoticeCard } from "./SessionNoticeCard";
 import { SubagentNoticeCard } from "./SubagentNoticeCard";
 import { ActivityGroupView, type ActivityEntry } from "./ActivityGroupView";
 import { parseSubagentCompletion } from "./subagentNotice";
 import { compactionMarkDetail, compactionMarkLabel, compactionSummaryPreview, type CompactionMark } from "./compactionMarks";
 import { TERMINAL_NOTIFICATION_TYPE } from "./terminalNotice";
+import { WORKSPACE_SESSION_NOTIFICATION_TYPE } from "./sessionNotice";
 import { checkpointRewindDescription } from "./checkpointRewind";
 
 export type TimelineItem =
@@ -83,7 +95,7 @@ function MarkdownFileLink({
           data-file-line={file.line}
           data-file-kind={kind ?? "unknown"}
           href={href}
-          title={directory ? `${file.path}（在文件管理器中打开）` : file.path}
+          title={directory ? `${file.path}（在文件管理器中打开）` : filePreviewHint(file.path)}
         >
           {directory ? <Folder size={13} /> : <FileText size={13} />}
           <span className="markdown-file-link-label">{children}</span>
@@ -177,10 +189,67 @@ function MarkdownPlainLink({
   );
 }
 
+function MarkdownSessionLink({
+  session,
+  className,
+  children,
+  href,
+  ...props
+}: {
+  session: MarkdownSessionTarget;
+  className?: string;
+  children?: ReactNode;
+  href?: string;
+} & Record<string, unknown>): React.JSX.Element {
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>
+        <a
+          {...props}
+          className={[className, "markdown-session-link"].filter(Boolean).join(" ")}
+          data-session-path={session.path}
+          data-session-id={session.id}
+          href={href}
+          title="点击跳转到该会话"
+        >
+          <MessageSquare size={13} />
+          <span className="markdown-session-link-label">{children}</span>
+        </a>
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className="conversation-context-menu" collisionPadding={8}>
+          {session.path ? (
+            <ContextMenu.Item className="conversation-context-item" onSelect={() => { void copyText(session.path!, "会话路径"); }}><Copy size={13} /><span>复制会话路径</span></ContextMenu.Item>
+          ) : null}
+          {session.id ? (
+            <ContextMenu.Item className="conversation-context-item" onSelect={() => { void copyText(session.id!, "会话 ID"); }}><Copy size={13} /><span>复制会话 ID</span></ContextMenu.Item>
+          ) : null}
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  );
+}
+
 const MARKDOWN_COMPONENTS: Components = {
   table: ({ node: _node, ...props }) => <div className="markdown-table-scroll"><table {...props} /></div>,
-  pre: ({ node: _node, ...props }) => <CollapsibleCodeBlock {...props} />,
+  pre: ({ node, ...props }) => {
+    const code = node?.children[0];
+    const block = <CollapsibleCodeBlock {...props} />;
+    if (code?.type !== "element" || code.tagName !== "code") return block;
+    const className = code.properties.className;
+    if (Array.isArray(className) && className.includes("language-mermaid")) {
+      const source = code.children.map((item) => item.type === "text" ? item.value : "").join("");
+      return <MermaidDiagram source={source}>{block}</MermaidDiagram>;
+    }
+    if (isHtmlWidgetClassName(className)) {
+      const source = code.children.map((item) => item.type === "text" ? item.value : "").join("");
+      return <HtmlWidgetCard source={source}>{block}</HtmlWidgetCard>;
+    }
+    return block;
+  },
   a: ({ node: _node, children, className, href, ...props }) => {
+    const session = parseMarkdownSessionHref(href);
+    if (session) return <MarkdownSessionLink {...props} session={session} className={className} href={href}>{children}</MarkdownSessionLink>;
     const file = parseMarkdownFileHref(href);
     if (file) return <MarkdownFileLink {...props} file={file} className={className} href={href}>{children}</MarkdownFileLink>;
     const url = markdownBrowserUrl(href ?? null);
@@ -324,9 +393,21 @@ export function MessageView({
     return () => document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
   }, [codeChanges, confirmOpen, editing, modelMenuOpen, onEditingChange]);
 
+  const canRewind = !disabled && Boolean(message.entryId);
+  const submitDisabledTitle = disabled
+    ? "当前回复结束后可重新发送"
+    : !message.entryId
+      ? "该消息尚未落盘，暂不支持重新发送"
+      : undefined;
+  const bubbleTitle = canRewind
+    ? "点击编辑并从这里重新开始"
+    : disabled && message.entryId
+      ? "点击查看或复制全文（当前回复结束后可重新发送）"
+      : "点击查看或复制全文";
+
   const proceed = (remember: boolean, restoreCode = false): void => {
     const prompt = promptDocumentText(documentValue).trim();
-    if ((!prompt && !images.length) || !message.entryId) return;
+    if (!canRewind || (!prompt && !images.length) || !message.entryId) return;
     if (remember) window.localStorage.setItem(REWIND_WARNING_DISMISSED_KEY, "true");
     setConfirmOpen(false);
     setCodeChanges(undefined);
@@ -335,7 +416,7 @@ export function MessageView({
   };
 
   const requestRewind = async (): Promise<void> => {
-    if ((!promptDocumentText(documentValue).trim() && !images.length) || !message.entryId) return;
+    if (!canRewind || (!promptDocumentText(documentValue).trim() && !images.length) || !message.entryId) return;
     if (message.checkpoint && runtimeId) {
       // 代码变过就一定要问：回不回退是个不能默认替用户做的决定，「不再提醒」管不到这里。
       try {
@@ -391,8 +472,11 @@ export function MessageView({
               modelMenuOpen={modelMenuOpen}
               modelChanging={modelChanging}
               autoFocus
+              submitDisabled={!canRewind}
+              submitDisabledTitle={submitDisabledTitle}
               onSubmit={(event: FormEvent) => {
                 event.preventDefault();
+                if (!canRewind) return;
                 void requestRewind();
               }}
               onDocumentChange={setDocumentValue}
@@ -404,6 +488,7 @@ export function MessageView({
               onKeyDown={(event) => {
                 if (composingRef.current || !isPromptSendKey(event)) return;
                 event.preventDefault();
+                if (!canRewind) return;
                 const currentTarget = event.currentTarget as unknown as HTMLElement | null;
                 currentTarget?.closest("form")?.requestSubmit();
               }}
@@ -426,9 +511,8 @@ export function MessageView({
           <button
             className={`user-bubble user-bubble-button ${message.status === "queued" ? "queued" : ""} ${message.status === "steering" ? "steering" : ""}`}
             type="button"
-            title={message.entryId ? "点击编辑并从这里重新开始" : undefined}
+            title={bubbleTitle}
             data-prompt-value={promptDocumentText(documentValue)}
-            disabled={disabled || !message.entryId}
             onClick={() => onEditingChange(true)}
           >
             <ImageStrip images={images} />
@@ -581,6 +665,11 @@ export function AgentTurnView({
     const entries = activity;
     activity = [];
     rendered.push(<ActivityGroupView key={`activity-${entries[0].id}`} entries={entries} />);
+    for (const entry of entries) {
+      if (entry.kind === "tool" && entry.tool.images?.length) {
+        rendered.push(<ImageStrip key={`generated-${entry.id}`} images={entry.tool.images} />);
+      }
+    }
   };
   for (const item of items) {
     if (item.kind === "subagent") {
@@ -600,6 +689,11 @@ export function AgentTurnView({
     if (item.message.custom?.type === TERMINAL_NOTIFICATION_TYPE) {
       flushActivity();
       rendered.push(<TerminalNoticeCard key={`terminal-notice-${item.message.id}`} message={item.message} />);
+      continue;
+    }
+    if (item.message.custom?.type === WORKSPACE_SESSION_NOTIFICATION_TYPE) {
+      flushActivity();
+      rendered.push(<SessionNoticeCard key={`session-notice-${item.message.id}`} message={item.message} />);
       continue;
     }
     const subagentNotice = parseSubagentCompletion(item.message);

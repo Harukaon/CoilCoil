@@ -82,6 +82,7 @@ export function useComposerController({
   configuration,
   runtimeId,
   sessionThinkingLevel,
+  onDraftFastChange,
   onConfigurationChange,
   onEmptyEnter,
   onError,
@@ -90,6 +91,7 @@ export function useComposerController({
   configuration?: RuntimeConfiguration;
   runtimeId?: string;
   sessionThinkingLevel?: RuntimeConfiguration["thinkingLevel"];
+  onDraftFastChange?: (enabled: boolean) => void;
   onConfigurationChange: (configuration: RuntimeConfiguration) => void;
   onEmptyEnter?: () => boolean;
   onError: (message?: string) => void;
@@ -301,7 +303,8 @@ export function useComposerController({
   }, [configuration, modelChanging, onConfigurationChange, onError, runtimeId]);
 
   const setFast = useCallback(async (enabled: boolean): Promise<void> => {
-    if (!runtimeId || modelChanging) return;
+    if (modelChanging) return;
+    if (!runtimeId) return onDraftFastChange?.(enabled);
     setModelChanging(true);
     onError(undefined);
     try {
@@ -311,7 +314,7 @@ export function useComposerController({
     } finally {
       setModelChanging(false);
     }
-  }, [modelChanging, onError, runtimeId]);
+  }, [modelChanging, onDraftFastChange, onError, runtimeId]);
 
   return {
     document,

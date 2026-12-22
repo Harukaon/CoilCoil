@@ -125,3 +125,29 @@ test("目录不存在就是空列表，不是错误", async () => {
 test("单个文件读不出来时返回空，不影响别人", async () => {
   assert.equal(await readSessionDetail("/definitely/not/here.jsonl"), undefined);
 });
+
+test("大体积 toolResult 和 custom 行走快路径后计数、时间与角色结果完全一致", async () => {
+  const hugePayload = "x".repeat(8192);
+  const directory = sessionDir({
+    "big.jsonl": header(PROJECT)
+      + line({ type: "custom", id: "c1", customType: "coilcoil-session-role-v1", data: { version: 1, role: "chief", cwd: PROJECT } })
+      + line({ type: "custom", id: "c2", customType: "telemetry-blob", data: { blob: hugePayload } })
+      + line({ type: "compaction", id: "cmp1", summary: hugePayload })
+      + message("user", "用户首句", 1_700_000_001_000)
+      + line({
+        type: "message",
+        id: "t1",
+        parentId: "m1",
+        timestamp: "2099-01-01T00:00:00.000Z",
+        message: { role: "toolResult", toolCallId: "tc1", content: [{ type: "text", text: hugePayload }] },
+      })
+      + message("assistant", "最后回复", 1_700_000_005_000)
+      + line({ type: "session_info", name: "大会话" }),
+  });
+  const [entry] = await listSessionsForCwd(directory, PROJECT);
+  assert.equal(entry?.name, "大会话");
+  assert.equal(entry?.role, "chief");
+  assert.equal(entry?.firstMessage, "用户首句");
+  assert.equal(entry?.messageCount, 3);
+  assert.equal(entry?.modified.getTime(), 1_700_000_005_000);
+});

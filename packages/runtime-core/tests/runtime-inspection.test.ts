@@ -91,3 +91,48 @@ test("保留点落在不显示的条目上时，交给界面的是切分点之�
   const compaction = inspection.summaryEvents.find((event) => event.kind === "compaction");
   assert.equal(compaction?.firstKeptEntryId, keptMessage, "指向的必须是界面画得出来的那条消息");
 });
+
+test("cleaned transcripts expose layer and budget consistently in live and restored inspections", () => {
+  const manager = SessionManager.inMemory("/tmp/coilcoil-runtime-inspection-cleanup");
+  const rootId = manager.appendCustomEntry("test-root", {});
+  const summary = "<!-- coilcoil:cleaned-transcript -->\n" + "旧记录".repeat(1000);
+  const id = manager.appendCompaction(summary, rootId, 175_000, {
+    coilcoil: { layer: 1, estimatedAfter: 64_000, consecutiveCleanups: 2, maxConsecutiveCleanups: 3 },
+  }, true);
+  const live = {
+    id, kind: "compaction", status: "succeeded", active: true, timestamp: Date.now(), summary,
+    estimatedTokensAfter: 30_000,
+  } satisfies RuntimeSummaryEvent;
+  for (const activity of [live, undefined]) {
+    const [event] = buildRuntimeInspection(manager, 1, activity).summaryEvents;
+    assert.equal(event.layer, 1);
+    assert.equal(event.estimatedTokensAfter, 64_000);
+    assert.equal(event.consecutiveCleanups, 2);
+    assert.equal(event.maxConsecutiveCleanups, 3);
+    assert.equal(event.summary, undefined);
+  }
+});
+
+test("older cleaned transcripts are recognized by header while model summaries remain readable", () => {
+  const manager = SessionManager.inMemory("/tmp/coilcoil-runtime-inspection-legacy");
+  const rootId = manager.appendCustomEntry("test-root", {});
+  const first = manager.appendCompaction("<!-- coilcoil:cleaned-transcript -->\n正文", rootId, 15_000, {}, true);
+  const second = manager.appendCompaction("交接摘要", rootId, 20_000, {
+    coilcoil: { layer: 2, estimatedAfter: 5_000, consecutiveCleanups: -1, maxConsecutiveCleanups: "3" },
+  }, true);
+  const events = buildRuntimeInspection(manager, 2).summaryEvents;
+  assert.equal(events.find((event) => event.id === first)?.layer, 1);
+  assert.equal(events.find((event) => event.id === first)?.summary, undefined);
+  const model = events.find((event) => event.id === second);
+  assert.equal(model?.layer, 2);
+  assert.equal(model?.summary, "交接摘要");
+  assert.equal(model?.estimatedTokensAfter, 5_000);
+  assert.equal(model?.consecutiveCleanups, undefined);
+  assert.equal(model?.maxConsecutiveCleanups, undefined);
+  const disabled = manager.appendCompaction("只用模型摘要", rootId, 20_000, {
+    coilcoil: { layer: 2, consecutiveCleanups: 0, maxConsecutiveCleanups: 0 },
+  }, true);
+  const latest = buildRuntimeInspection(manager, 3).summaryEvents.find((event) => event.id === disabled);
+  assert.equal(latest?.consecutiveCleanups, 0);
+  assert.equal(latest?.maxConsecutiveCleanups, 0);
+});

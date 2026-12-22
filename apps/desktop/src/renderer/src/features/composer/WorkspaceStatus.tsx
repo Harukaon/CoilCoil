@@ -98,7 +98,7 @@ export function WorkspaceStatus({
                   <div className="performance-legend"><span>较慢</span><i className="slow" /><i className="fair" /><i className="good" /><i className="excellent" /><span>较快</span></div>
                 </>
               ) : <p>完成一次模型请求后，这里会显示性能记录。</p>}
-              <p className="context-popover-note">速度按输出 Token ÷ 首字至结束的时间计算；输出不足 100 Token 或生成时间不足 100ms 时不显示。</p>
+              <p className="context-popover-note">速度按输出 Token ÷ 生成耗时计算（遇隐藏思考或服务端集中回包时自动按整轮耗时折算）；输出不足 100 Token 或耗时不足 100ms 时不显示。</p>
               <Popover.Arrow className="model-popover-arrow" />
             </Popover.Content>
           </Popover.Portal>

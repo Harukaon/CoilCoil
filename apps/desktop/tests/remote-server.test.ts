@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -9,6 +9,7 @@ import { WebSocket } from "ws";
 import { isTrustedAddress } from "../src/main/remote/remote-auth";
 import { REMOTE_INVOKE_CHANNELS, bridgeScript, pairingPage } from "../src/main/remote/remote-client";
 import { RemoteServer } from "../src/main/remote/remote-server";
+import { closeOwnerFilePreviews, openFilePreview } from "../src/main/file-preview";
 
 const APP_HTML = "<!doctype html>\n<html>\n  <head>\n    <title>CoilCoil</title>\n  </head>\n  <body></body>\n</html>\n";
 
@@ -92,6 +93,28 @@ test("a paired device gets the app with the bridge ahead of its bundle", async (
   const body = await response.text();
   assert.match(body, /<script src="\/__remote\/bridge\.js"><\/script>/);
   assert.ok(body.indexOf("/__remote/bridge.js") < body.indexOf("</head>"));
+});
+
+test("remote video ranges require the existing authentication gate and a live remote preview", async (t) => {
+  const { address, server, directory } = await startServer(t);
+  const root = await realpath(directory);
+  const path = join(root, "clip.mp4");
+  await writeFile(path, "0123456789");
+  const owner = { id: "remote:video", alive: () => true, send: () => undefined, onGone: () => () => undefined };
+  t.after(() => closeOwnerFilePreviews(owner.id));
+  const opened = await openFilePreview(owner, { root, path }, async () => ({ root, path }));
+  const video = address + opened.document!.content;
+  const unauthenticated = await fetch(video);
+  assert.match(await unauthenticated.text(), /登录以遥控/);
+  const { cookie } = await pair(address, server.auth.pairingCode());
+  const seek = () => fetch(video, { headers: { cookie: cookie!, range: "bytes=2-4" } });
+  const res = await seek();
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get("content-range"), "bytes 2-4/10");
+  assert.equal(res.headers.get("content-type"), "video/mp4");
+  assert.equal(await res.text(), "234");
+  closeOwnerFilePreviews(owner.id);
+  assert.equal((await seek()).status, 404);
 });
 
 /** fetch() rewrites `..` before sending, so a traversal has to be sent raw. */
@@ -199,7 +222,7 @@ test("pairing a new device retires the previous one", async (t) => {
 
 // 本机回环（测试走 127.0.0.1）多端共存：两个连接都在，不互踢，都能收到推送。
 test("loopback connections coexist without displacing each other", async (t) => {
-  const { address, server } = await startServer(t);
+  const { address, server } = await startServer(t, async (_channel, _args, ownerId) => ownerId);
   const { cookie } = await pair(address, server.auth.pairingCode());
   const url = `${address.replace("http", "ws")}/__remote/ws`;
 
@@ -223,6 +246,18 @@ test("loopback connections coexist without displacing each other", async (t) => 
   server.broadcast("runtime:event", { runtimeId: "r1", event: { type: "message_started" } });
   assert.equal((await pushedFirst).push, "runtime:event");
   assert.equal((await pushedSecond).push, "runtime:event");
+
+  // The second connection can see ordinary broadcasts but never the first one's video URL.
+  const owner = new Promise<string>((done) => first.once("message", (raw) => done(JSON.parse(String(raw)).value)));
+  first.send(JSON.stringify({ id: "preview", channel: "preview:open", args: [] }));
+  const ownerId = await owner;
+  assert.ok(server.hasClient(ownerId));
+  const firstFrame = new Promise<string>((done) => first.once("message", (raw) => done(JSON.parse(String(raw)).push)));
+  const secondFrame = new Promise<string>((done) => second.once("message", (raw) => done(JSON.parse(String(raw)).push)));
+  server.broadcast("preview:updated", { kind: "video", content: "/__remote/video/opaque.mp4" }, ownerId);
+  server.broadcast("runtime:event", { runtimeId: "r1", event: { type: "message_finished" } });
+  assert.equal(await firstFrame, "preview:updated");
+  assert.equal(await secondFrame, "runtime:event");
 });
 
 test("remote terminal attachments belong to each connection and detach independently", { timeout: 5_000 }, async (t) => {

@@ -2,6 +2,7 @@ import type {
   SummarizationModelConfiguration,
   SummarizationModelConfigurationInput,
 } from "@coilcoil/runtime-protocol";
+import { validCleanupLimit } from "@coilcoil/workflow/extensions/compaction/policy.js";
 import {
   existsSync,
   mkdirSync,
@@ -38,7 +39,10 @@ export function normalizeSummarizationModelConfiguration(value: unknown): Summar
   const record = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
-  return { model: typeof record.model === "string" ? record.model.trim().slice(0, MAX_REFERENCE_CHARS) : "" };
+  return {
+    model: typeof record.model === "string" ? record.model.trim().slice(0, MAX_REFERENCE_CHARS) : "",
+    ...(validCleanupLimit(record.maxConsecutiveCleanups) ? { maxConsecutiveCleanups: record.maxConsecutiveCleanups } : {}),
+  };
 }
 
 export function readSummarizationModelConfiguration(agentDir: string): SummarizationModelConfiguration {
@@ -59,7 +63,13 @@ export function writeSummarizationModelConfiguration(
   if (!input || typeof input !== "object" || typeof input.model !== "string") {
     throw new Error("总结模型配置无效。");
   }
-  const configuration = normalizeSummarizationModelConfiguration(input);
+  if (input.maxConsecutiveCleanups !== undefined && !validCleanupLimit(input.maxConsecutiveCleanups)) {
+    throw new Error("连续清理次数必须为 0 到 3 之间的整数。");
+  }
+  const configuration = normalizeSummarizationModelConfiguration({
+    model: input.model,
+    maxConsecutiveCleanups: input.maxConsecutiveCleanups ?? readSummarizationModelConfiguration(agentDir).maxConsecutiveCleanups,
+  });
   const path = settingsPath(agentDir);
   mkdirSync(dirname(path), { recursive: true });
   const temporaryPath = `${path}.${process.pid}.tmp`;

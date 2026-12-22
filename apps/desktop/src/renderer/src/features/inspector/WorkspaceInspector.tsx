@@ -5,8 +5,10 @@ import type { BrowserElementSelection } from "../../../../shared/desktop-api";
 import { BrowserPanel } from "../browser/BrowserPanel";
 import { browserScopeId, useBrowserTabs } from "../browser/useBrowserTabs";
 import { FilesPanel } from "../files/FilesPanel";
+import { isDirty } from "../files/fileEditing";
 import { GitPanel } from "../git/GitPanel";
 import { RuntimePanel } from "../runtime/RuntimePanel";
+import type { DraftRuntime } from "../runtime/useDraftRuntime";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { openTerminalSession } from "../terminal/terminalSessions";
 import { toastError } from "../../ui/toast";
@@ -15,7 +17,6 @@ import {
   activeBrowserPaneTabId,
   browserPaneTabs,
   browserTabIdFromPaneId,
-  shouldCloseBrowserEntry,
 } from "./inspectorTabs";
 import {
   fileInspectorTabId,
@@ -44,6 +45,7 @@ export interface WorkspaceInspectorProps {
   projectPath?: string;
   projectState: ProjectSnapshot;
   snapshot?: SessionSnapshot;
+  draftRuntime?: DraftRuntime;
   configuration?: RuntimeConfiguration;
   onOpenFiles(): void;
   onOpenBrowser(): void;
@@ -69,6 +71,7 @@ export function WorkspaceInspector({
   projectPath,
   projectState,
   snapshot,
+  draftRuntime,
   configuration,
   onOpenFiles,
   onOpenBrowser,
@@ -96,7 +99,11 @@ export function WorkspaceInspector({
   // cookie 仍按工作区分（workspacePath）。取会话 id 而不是 runtimeId：同一个会话
   // 重新打开会换运行时，标签页不能因此丢。还没有会话时先落在工作区这一份上。
   const scopeId = browserScopeId(snapshot, projectPath);
-  const browser = useBrowserTabs({ scopeId, workspacePath: projectPath, open: hasBrowser });
+  const browser = useBrowserTabs({
+    scopeId, workspacePath: projectPath, open: hasBrowser,
+    onEmpty: () => onCloseTab("browser"),
+    onRestore: onOpenBrowser,
+  });
   const openTerminal = useCallback(async (): Promise<void> => {
     try {
       const opened = await openTerminalSession(projectState.cwd);
@@ -109,7 +116,12 @@ export function WorkspaceInspector({
   // the thing that kills it — a tab dropped on its own would leave a pty
   // running with nothing on screen able to reach it.
   const closeTab = useCallback((id: InspectorTabId): void => {
-    const terminalId = tabs.find((item) => item.id === id)?.terminalId;
+    const tab = tabs.find((item) => item.id === id);
+    if (isDirty(tab?.editor?.getSession())) {
+      toastError(`「${tab?.label}」有未保存的修改，请先保存或取消编辑。`);
+      return;
+    }
+    const terminalId = tab?.terminalId;
     if (terminalId) {
       void window.coilcoil.closeTerminal(terminalId).catch((error: unknown) => {
         toastError(error instanceof Error ? error.message : String(error));
@@ -117,14 +129,12 @@ export function WorkspaceInspector({
     }
     onCloseTab(id);
   }, [onCloseTab, tabs]);
-  /** 新开一个网页标签；浏览器还没开的时候先把它放进右侧栏，第一个标签由 hook 补建。 */
+  /** 只有用户主动打开浏览器才补建首页，切换会话或收到空列表时不创建。 */
   const openBrowserPage = useCallback((): void => {
-    if (!hasBrowser) {
-      onOpenBrowser();
-      return;
-    }
-    onSelectTab("browser");
-    void window.coilcoil.createBrowserTab(scopeId).then(browser.setState).catch((error: unknown) => {
+    const opening = window.coilcoil.createBrowserTab(scopeId, undefined, !hasBrowser);
+    if (hasBrowser) onSelectTab("browser");
+    else onOpenBrowser();
+    void opening.then(browser.setState).catch((error: unknown) => {
       toastError(error instanceof Error ? error.message : String(error));
     });
   }, [browser.setState, hasBrowser, onOpenBrowser, onSelectTab, scopeId]);
@@ -147,13 +157,10 @@ export function WorkspaceInspector({
       closeTab(id);
       return;
     }
-    void window.coilcoil.closeBrowserTab(scopeId, pageId).then((next) => {
-      browser.setState(next);
-      if (shouldCloseBrowserEntry(next)) onCloseTab("browser");
-    }).catch((error: unknown) => {
+    void window.coilcoil.closeBrowserTab(scopeId, pageId).then(browser.setState).catch((error: unknown) => {
       toastError(error instanceof Error ? error.message : String(error));
     });
-  }, [browser.setState, closeTab, onCloseTab, scopeId]);
+  }, [browser.setState, closeTab, scopeId]);
   // 标签条上真正画出来的那一排：浏览器那一条摊成每个网页一个标签，其余原样。
   const paneTabs: InspectorTab<InspectorTabId>[] = tabs.flatMap((item) => item.kind === "browser"
     ? browserPaneTabs(browser.state).map((page) => ({
@@ -170,6 +177,7 @@ export function WorkspaceInspector({
       id: item.id,
       label: item.kind === "terminal" ? terminalTabLabel(terminalTabs.indexOf(item)) : item.label,
       icon: item.icon,
+      hint: item.preview ? `${item.path}（临时预览）` : item.path,
       closable: true,
     }]);
   const addOptions = [
@@ -216,9 +224,11 @@ export function WorkspaceInspector({
             key={`agent-files:${projectState.cwd}`}
             project={projectState}
             runtimeId={snapshot?.runtimeId}
-            activeFilePath={selectedFilePath}
+            activeFilePath={rightOpen ? selectedFilePath : undefined}
+            editor={activeTab?.editor}
+            forceText={activeTab?.forceText}
             onOpenFile={onOpenFile}
-            onCloseFile={(path) => onCloseTab(fileInspectorTabId(path))}
+            onCloseFile={(path) => closeTab(fileInspectorTabId(path))}
             onRemovePath={onRemovePath}
           />
         </div>
@@ -226,10 +236,13 @@ export function WorkspaceInspector({
       {hasRuntime ? (
         <div className={`inspector-tab-panel runtime-tab-panel ${activeTab?.kind === "runtime" ? "active" : ""}`}>
           <RuntimePanel
-            inspection={snapshot?.runtimeInspection}
+            key={snapshot?.runtimeId ?? draftRuntime?.runtimeId ?? projectPath}
+            draftRuntime={draftRuntime}
+            active={rightOpen && activeTab?.kind === "runtime"}
+            inspection={snapshot?.runtimeInspection ?? draftRuntime?.inspection}
             contextUsage={snapshot?.contextUsage}
             tokenUsage={snapshot?.tokenUsage}
-            runtimeId={snapshot?.runtimeId}
+            runtimeId={snapshot?.runtimeId ?? draftRuntime?.runtimeId}
             cwd={projectPath}
             configuration={configuration}
           />

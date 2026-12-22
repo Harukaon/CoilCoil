@@ -159,11 +159,16 @@ export function responseMetricsFromData(data: unknown): ResponseMetrics | undefi
   const timestamp = nonnegativeNumber(data.timestamp);
   if (outputTokens === undefined || totalMs === undefined || turnDurationMs === undefined || timestamp === undefined) return undefined;
   const firstTokenMs = nonnegativeNumber(data.firstTokenMs);
+  const generationStartMs = nonnegativeNumber(data.generationStartMs);
+  const hiddenReasoning = data.hiddenReasoning === true ? true : undefined;
   return {
     firstTokenMs: firstTokenMs !== undefined && firstTokenMs <= totalMs ? firstTokenMs : undefined,
-    // Recalculate legacy entries too, so the former 1ms denominator cannot
-    // restore a spurious spike after reopening a session.
-    averageTokensPerSecond: outputTokensPerSecond(outputTokens, totalMs, firstTokenMs),
+    // Recalculate legacy entries too, so buffered tails and hidden-reasoning
+    // turns cannot restore spurious multi-thousand tok/s spikes after reopen.
+    averageTokensPerSecond: outputTokensPerSecond(outputTokens, totalMs, firstTokenMs, {
+      generationStartMs,
+      hiddenReasoning,
+    }),
     inputTokens: tokenCount(data.inputTokens),
     outputTokens,
     cacheReadTokens: tokenCount(data.cacheReadTokens),

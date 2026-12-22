@@ -1,6 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { memorySessionRead } from "./memory-session-read.ts";
 import { buildMemorySizeNotice, PROJECT_MEMORY_MAX_CHARS } from "./memory-settings.ts";
 
 interface GuardConfig {
@@ -145,7 +146,10 @@ export default function memoryWorkerGuard(
     }
 
     if (event.toolName === "read" || event.toolName === "grep") {
-      if (canRead(config, path, event.toolName)) return undefined;
+      if (canRead(config, path, event.toolName)) {
+        if (config.sessionFiles.includes(path)) input.path = path;
+        return undefined;
+      }
       // The worker's commonest mistake (21 of 24 blocks in a week of logs): grep
       // with the sessions directory as `path` when it means its own session file.
       // With a single source session there is nothing ambiguous to refuse.
@@ -166,7 +170,7 @@ export default function memoryWorkerGuard(
   // works the same on Windows as it does on macOS.
   pi.on("tool_result", async (event, ctx) => {
     if (event.isError) return undefined;
-    if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
+    if (event.toolName !== "read" && event.toolName !== "write" && event.toolName !== "edit") return undefined;
     let config: GuardConfig;
     try {
       config = await configPromise;
@@ -175,6 +179,14 @@ export default function memoryWorkerGuard(
     }
     const rawPath = (event.input as Record<string, unknown>).path;
     if (typeof rawPath !== "string" || !rawPath.trim()) return undefined;
+    if (event.toolName === "read") {
+      // The call guard already resolved the permitted source. Do not re-read
+      // the file, touch ordinary Markdown, or alter a requested raw record.
+      if (event.input.limit === 1 || !config.sessionFiles.includes(resolve(ctx.cwd, rawPath))) return undefined;
+      return {
+        content: event.content.map((part) => part.type === "text" ? { ...part, text: memorySessionRead(part.text) } : part),
+      };
+    }
     let path: string;
     try {
       path = await canonicalCandidate(rawPath, ctx.cwd);

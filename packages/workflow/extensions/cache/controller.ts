@@ -29,7 +29,7 @@ export class AnthropicCacheController {
 
   options(model: Model<Api>, input: SimpleStreamOptions | undefined, purpose: CachePurpose,
     features: { diagnostics?: boolean; requireParent?: boolean } = {}): {
-    options: SimpleStreamOptions; pending: PendingCacheRequest;
+    model: Model<Api>; options: SimpleStreamOptions; pending: PendingCacheRequest;
   } {
     const pending: PendingCacheRequest = {};
     if (features.diagnostics !== undefined) this.diagnosticsEnabled = features.diagnostics;
@@ -47,6 +47,10 @@ export class AnthropicCacheController {
       }
     };
     const compat = (model as Model<"anthropic-messages">).compat;
+    // The ledger hashes the full provider request and replays its prefix for summaries.
+    const requestModel = model.api === "anthropic-messages"
+      ? { ...model, compat: { ...compat, supportsMessageThreads: false } }
+      : model;
     const requested = anthropicCacheRetention(model.api, false, input);
     const retention = requested === "long" && compat?.supportsLongCacheRetention === false ? "short" : requested;
     const ttl = retention === "none" ? 0 : retention === "long" ? 3_600_000 : 300_000;
@@ -132,7 +136,7 @@ export class AnthropicCacheController {
         return options.fetch!(url, { ...init, body: JSON.stringify(body) });
       };
     }
-    return { options, pending };
+    return { model: requestModel, options, pending };
   }
 
   observe(source: AssistantMessageEventStream | Promise<AssistantMessageEventStream>, pending: PendingCacheRequest,

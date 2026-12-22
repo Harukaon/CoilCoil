@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMobileRemote } from "../../hooks/useMobileRemote";
 import { MobileModelPicker } from "./MobileModelPicker";
 import type { ModelOption, RuntimeConfiguration, SessionSnapshot, ThinkingLevel } from "@coilcoil/runtime-protocol";
-import { hasConfigurableThinkingLevel } from "./modelPickerCapabilities";
+import { hasConfigurableThinkingLevel, supportsFast } from "./modelPickerCapabilities";
 import { TextField } from "../../ui/form";
 
 const THINKING_LABELS: Record<ThinkingLevel, string> = {
@@ -16,11 +16,6 @@ const THINKING_LABELS: Record<ThinkingLevel, string> = {
   xhigh: "XHigh",
   max: "Max",
 };
-
-function supportsFast(modelId: string | undefined): boolean {
-  const leafId = modelId?.split("/").at(-1);
-  return Boolean(leafId && /^gpt-/i.test(leafId));
-}
 
 export function ModelPicker({
   configuration,
@@ -103,7 +98,7 @@ export function ModelPicker({
   );
 
   const trigger = (
-    <button className="agent-mode" type="button"><CircleDot size={13} /><span>{activeModel?.name ?? currentModel?.name ?? "选择模型"}</span><ChevronDown size={12} /></button>
+    <button className="agent-mode" type="button"><CircleDot size={13} /><span>{activeModel?.name ?? currentModel?.name ?? "选择模型"}{currentFast && fastAvailable ? " · Fast" : ""}</span><ChevronDown size={12} /></button>
   );
 
   if (mobile) {

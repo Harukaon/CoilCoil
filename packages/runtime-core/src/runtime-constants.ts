@@ -31,6 +31,14 @@ export const RESPONSE_METRICS_ENTRY_TYPE = "coilcoil-response-metrics";
 /** Editor-only metadata for restoring atomic browser nodes without changing Pi's prompt. */
 export const PROMPT_DOCUMENT_ENTRY_TYPE = "coilcoil-prompt-document-v1";
 
+/** Persisted session role marker (e.g. `{ version: 1, role: "chief" }` for Workspace Chief). */
+export const SESSION_ROLE_ENTRY_TYPE = "coilcoil-session-role-v1";
+
+/** EventBus RPC channels used by the Workspace Chief extension to coordinate sessions in its workspace. */
+export const WORKSPACE_CHIEF_RPC_REQUEST_CHANNEL = "coilcoil:workspace-chief:rpc:v1:request";
+export const WORKSPACE_CHIEF_RPC_REPLY_PREFIX = "coilcoil:workspace-chief:rpc:v1:reply:";
+export const WORKSPACE_CHIEF_SESSION_EVENT_CHANNEL = "coilcoil:workspace-chief:session-event:v1";
+
 export const PROJECT_MEMORY_STATUS_EVENT = "coilcoil:project-memory:status:v1";
 /** Where context-clearing announces each batch of tool results it drops. */
 export const CONTEXT_CLEARING_EVENT = "coilcoil:context-clearing:v1";

@@ -1,9 +1,8 @@
 import { app } from "electron";
+import { probeMcpHttp } from "@coilcoil/mcp";
 import type { McpConnectionTest, McpConnectionTestInput } from "../shared/desktop-api";
 
 const TIMEOUT_MS = 15_000;
-/** Enough of the reply to carry a server's own error text, not enough to fill the panel. */
-const BODY_LIMIT = 400;
 
 /**
  * Ask an HTTP MCP server to shake hands, and report exactly what it said.
@@ -28,34 +27,11 @@ export async function testMcpConnection(input: McpConnectionTestInput): Promise<
     return { ok: false, error: "只能测试 http/https 地址。" };
   }
 
-  const body = JSON.stringify({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "initialize",
-    params: {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "CoilCoil", version: app.getVersion() },
-    },
+  return probeMcpHttp({
+    url: target,
+    headers: input.headers,
+    protocol: input.protocol,
+    version: app.getVersion(),
+    timeoutMs: TIMEOUT_MS,
   });
-
-  try {
-    const response = await fetch(target, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        // Streamable HTTP servers answer with either, and refusing one of them
-        // is itself a common reason a handshake fails.
-        accept: "application/json, text/event-stream",
-        ...input.headers,
-      },
-      body,
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    const text = (await response.text()).trim().slice(0, BODY_LIMIT);
-    return { ok: true, status: response.status, statusText: response.statusText, body: text };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: message === "The operation was aborted due to timeout" ? `连接超时（${TIMEOUT_MS / 1000} 秒）。` : message };
-  }
 }

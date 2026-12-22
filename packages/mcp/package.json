@@ -12,6 +12,7 @@
     "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
+    "@earendil-works/pi-mcp": "file:../../vendor/pi/packages/mcp",
     "@coilcoil/runtime-protocol": "0.1.0",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@coilcoil/diagnostics": "0.1.0"

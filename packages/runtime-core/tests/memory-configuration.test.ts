@@ -15,6 +15,8 @@ import type {
   MemoryConfigurationSnapshot,
   MemorySettings,
 } from "@coilcoil/runtime-protocol";
+import { collectMemoryInputs, completeMemoryInputs } from "@coilcoil/workflow/extensions/memory-jottings.js";
+import { resolveProjectMemoryPaths } from "@coilcoil/workflow/extensions/memory-storage.js";
 import { CoilCoilRuntime } from "../src/index.js";
 
 interface MemoryRuntime {
@@ -207,13 +209,27 @@ test("workspace jottings stay separate from durable memory and global worker mod
   const listed = await runtime.getMemoryConfiguration(project);
   assert.equal(listed.jottings?.length, 1);
   assert.equal(listed.jottings?.[0].kind, "jotting");
+  assert.equal(listed.jottings?.[0].reviewStatus, "pending");
   assert.equal(listed.jottings?.[0].maxChars, 0);
   assert.ok(!listed.projects.some((document) => document.kind === "jotting"));
+  const paths = await resolveProjectMemoryPaths(project, initial.storageRoot);
+  const batch = await collectMemoryInputs(paths);
+  writeFileSync(join(notesDir, "later.md"), "Written after the batch started");
+  await completeMemoryInputs(paths, batch);
+  const reviewed = await runtime.getMemoryConfiguration(project);
+  assert.deepEqual(reviewed.jottings?.map((note) => [note.label, note.reviewStatus]), [
+    ["candidate", "reviewed"], ["later", "pending"],
+  ]);
   const settings = { ...listed.settings, workerProvider: "claude-secondary", workerModelId: "model/a" };
-  await runtime.saveMemoryConfiguration({ settings, globalContent: "", projectContents: [
+  const saved = await runtime.saveMemoryConfiguration({ settings, globalContent: "", projectContents: [
     { filePath: listed.jottings![0].filePath, content: "Corrected candidate" },
   ] }, project);
   assert.equal(readFileSync(listed.jottings![0].filePath, "utf8"), "Corrected candidate");
+  assert.equal(saved.jottings?.[0].reviewStatus, "pending");
+  writeFileSync(join(paths.projectMemoryDir, ".dream-inputs.json"), "{");
+  const unreadable = await runtime.getMemoryConfiguration(project);
+  assert.equal(unreadable.jottings?.[0].reviewStatus, "unknown");
+  assert.equal(unreadable.jottings?.[0].content, "Corrected candidate");
   const another = join(root, "another-workspace");
   mkdirSync(another);
   assert.deepEqual((await runtime.getMemoryConfiguration(another)).settings, settings);

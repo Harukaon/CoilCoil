@@ -63,7 +63,7 @@ function freePort() {
  * 默认关着 GPU（稳定、和没有显卡的机器一样，浏览器面板走普通画面）；`gpu: true` 的
  * 场景开着 GPU，浏览器面板走共享纹理画面，和真实用户的 Mac 一样。
  */
-export async function launch({ projects = ["projA", "projB"], remote = false, gpu = false, hidden = true, env = {}, credentials, runtimeNodeOptions } = {}) {
+export async function launch({ projects = ["projA", "projB"], remote = false, gpu = false, hidden = true, env = {}, credentials, runtimeNodeOptions, mockGpt = false } = {}) {
   // The data root shows up in the UI (workspace paths, the settings footer), and a proportional
   // font draws letters at different widths, which once flipped a wrap between two runs of the same
   // build. Digits share one width, so the layout of two runs is identical.
@@ -95,7 +95,10 @@ export async function launch({ projects = ["projA", "projB"], remote = false, gp
         baseUrl: gateway.baseUrl,
         api: "openai-completions",
         apiKey: "mock-key",
-        models: [{ id: "mock-1", name: "Mock 1", contextWindow: 200000, maxTokens: 8192, input: ["text"], reasoning: false }],
+        models: [
+          { id: "mock-1", name: "Mock 1", contextWindow: 200000, maxTokens: 8192, input: ["text"], reasoning: false },
+          ...(mockGpt ? [{ id: "gpt-mock", name: "Mock GPT", contextWindow: 200000, maxTokens: 8192, input: ["text"], reasoning: false }] : []),
+        ],
       },
     },
   });

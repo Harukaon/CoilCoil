@@ -26,6 +26,7 @@
       "./extensions/fast.ts",
       "./extensions/goal.ts",
       "./extensions/mcp-tools.ts",
+      "./extensions/model-tasks.ts",
       "./extensions/browser-act.ts",
       "./extensions/mcp-health.ts",
       "./extensions/project-memory.ts",
@@ -35,6 +36,7 @@
       "./extensions/terminal.ts",
       "./extensions/zh-cn.ts",
       "./extensions/read-cache.ts",
+      "./extensions/workspace-chief.ts",
       "./extensions/runtime-bridge.ts",
       "./extensions/setup-tool.ts"
     ]

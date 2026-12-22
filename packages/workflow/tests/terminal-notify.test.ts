@@ -188,7 +188,7 @@ test("ready monitor results can consume all queued events without a later duplic
   for (const output of ["EVENT_A", "EVENT_B"]) {
     dispatcher.enqueue({ ...event("term-monitor"), monitorId: "monitor-1", mode: "output", output });
   }
-  const ready = dispatcher.take(["term-monitor"]);
+  const ready = dispatcher.takeMonitorEvents(["monitor-1"]);
   assert.equal(ready.length, 1);
   assert.equal(ready[0]!.output, "EVENT_A\nEVENT_B");
   dispatcher.setAgentRunning(false);
@@ -203,6 +203,7 @@ test("committing a new monitor drops old notices and keeps its synchronously cap
   dispatcher.enqueue(event("term-1"));
   dispatcher.enqueue({ ...event("term-1"), monitorId: "monitor-2", output: "new result" });
   dispatcher.markObserved("term-1", "monitor-2");
+  assert.deepEqual(dispatcher.takeMonitorEvents(["monitor-1"]), [], "a late stop for the old monitor cannot take the replacement's notice");
   dispatcher.setAgentRunning(false);
   await settle();
   assert.equal(sent.length, 1);

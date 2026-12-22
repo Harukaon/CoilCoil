@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeContext, type AssistantMessage, type Usage } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { createEventBus, SessionManager } from "@earendil-works/pi-coding-agent";
+import auditPolicyExtension from "../extensions/audit-policy.ts";
+import { AnthropicCacheController } from "../extensions/cache/controller.ts";
 import { CACHED_SESSION_REQUEST, type CachedSessionRequest } from "../extensions/anthropic-cache-policy.ts";
 import compactionExtension, { COMPACTION_EVENT } from "../extensions/compaction.ts";
 import { summaryPrefix } from "../extensions/compaction/prefix.ts";
@@ -133,24 +135,42 @@ test("permanent request failures are sent once instead of multiplying SDK and su
   assert.equal(calls, 1);
 });
 
-test("the compaction hook receives the captured main request and persists real summary cache usage", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => response());
+test("the compaction hook reuses the audited main request and persists real summary cache usage", async (t) => {
+  const bodies: Array<Record<string, any>> = [];
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return response();
+  });
+  const events = createEventBus();
+  const tool = { name: "project_lookup", description: "Lookup", parameters: { type: "object", properties: {} } };
+  const audit = new Map<string, (event: unknown) => unknown>();
+  auditPolicyExtension({
+    events, getAllTools: () => [tool],
+    on: (name: string, handler: (event: unknown) => unknown) => audit.set(name, handler),
+  } as never);
+  audit.get("turn_start")!({});
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-  const listeners = new Map<string, (value: unknown) => void>();
   const progress: Array<Record<string, unknown>> = [];
+  events.on(COMPACTION_EVENT, (value) => progress.push(value as Record<string, unknown>));
   compactionExtension({
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { handlers.set(name, handler); },
-    events: {
-      on: (name: string, handler: (value: unknown) => void) => { listeners.set(name, handler); return () => listeners.delete(name); },
-      emit: (name: string, value: Record<string, unknown>) => { if (name === COMPACTION_EVENT) progress.push(value); },
-    },
-    getActiveTools: () => ["read"], getAllTools: () => [],
+    events, getActiveTools: () => [tool.name], getAllTools: () => [tool],
   } as never);
-  const request = snapshot();
-  listeners.get(CACHED_SESSION_REQUEST)!(request);
-  const manager = sessionWithReply(request);
+  const apiKey = "sk-ant-oat01-offline-test";
+  const cache = new AnthropicCacheController();
+  const request = { ...snapshot(), cache, context: normalizeContext({ tools: [tool],
+    messages: [{ role: "user", content: "Investigate the project", timestamp: 1 }] }) };
+  events.emit(CACHED_SESSION_REQUEST, request);
+  const main = cache.options(model, { apiKey, cacheRetention: "long", reasoning: "max",
+    onPayload: (payload) => audit.get("before_provider_request")!({ payload }) }, "conversation");
+  const stream = anthropicProvider().streamSimple(main.model, request.context, main.options);
+  const reply = await cache.observe(stream, main.pending, "conversation").result();
+  assert.equal(reply.stopReason, "stop", reply.errorMessage);
+  assert.deepEqual(bodies[0].tools[0].input_schema.required, ["purpose"]);
+  const manager = SessionManager.inMemory("/tmp/cache-prefix-test");
+  manager.appendMessage(reply);
   const registry = { find: () => undefined,
-    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "sk-ant-oat01-offline-test" }),
+    getApiKeyAndHeaders: async () => ({ ok: true, apiKey }),
     streamSimple: anthropicProvider().streamSimple,
   };
   const result = await handlers.get("session_before_compact")!({
@@ -167,6 +187,11 @@ test("the compaction hook receives the captured main request and persists real s
   assert.equal(result.compaction.usage.cacheRead, 12_000);
   assert.equal(result.compaction.usage.cacheWrite1h, 500);
   assert.ok(progress.some((event) => event.phase === "cache_prefix" && event.eligible === true));
+  assert.equal(progress.some((event) => event.phase === "prefix_fallback"), false);
+  assert.equal(bodies.length, 2);
+  assert.equal(cache.ledger.state.recent.at(-1)?.parentPinned, true);
+  assert.deepEqual(bodies[1].tools, bodies[0].tools);
+  assert.equal("required" in tool.parameters, false);
 });
 
 test("a prefix that cannot fit falls back to the compact text request", async () => {

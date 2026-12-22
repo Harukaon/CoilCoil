@@ -10,6 +10,13 @@ const metrics = {
 test("restoring response metrics recomputes legacy speed from its generation window", () => {
   assert.equal(responseMetricsFromData(metrics)?.averageTokensPerSecond, 100);
   assert.equal(responseMetricsFromData({ ...metrics, averageTokensPerSecond: undefined })?.averageTokensPerSecond, 100);
+  // Historical hidden-thinking spike (33,212 tokens with 385.3s wait and 1.0s visible tail)
+  // recomputes to ~86 tok/s instead of restoring 33,235 tok/s.
+  const spike = responseMetricsFromData({
+    outputTokens: 33_212, totalMs: 386_321, turnDurationMs: 386_321, timestamp: 2_000,
+    firstTokenMs: 385_321, averageTokensPerSecond: 33_235.2,
+  });
+  assert.equal(Math.round(spike?.averageTokensPerSecond ?? 0), 86);
 });
 
 test("short or missing timing cannot reintroduce legacy speed spikes", () => {

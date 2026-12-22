@@ -249,7 +249,7 @@ export function useRuntimeEventHandler({
         break;
       case "runtime_inspection_updated":
         setSnapshot((current) => {
-          if (!current) return current;
+          if (!current || (runtimeId && current.runtimeId !== runtimeId)) return current;
           const next = { ...current, runtimeInspection: event.inspection };
           snapshotRef.current = next;
           if (next.session.path) snapshotCacheRef.current.set(next.session.path, next);

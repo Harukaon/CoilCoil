@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import subagentsExtension from "../extensions/subagents.ts";
+import { SUBAGENT_VISIBILITY_REQUEST, subagentSettingsChanged, type SubagentVisibilityRequest } from "../extensions/subagents/configuration.ts";
 import { formatCustomProfiles, isValidProfileName, parseProfileFile, type SubagentProfile } from "../extensions/subagents/profiles.ts";
 
 /**
@@ -80,7 +81,12 @@ test("names Windows would refuse as a file name are not accepted for a new profi
 function startExtension(): {
   registered: Array<{ description: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }>;
   start: (cwd: string) => Promise<void>;
+  beforePrompt: () => Promise<void>;
+  shutdown: () => Promise<void>;
+  checks: string[];
 } {
+  const checks: string[] = [];
+  let current: unknown;
   const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
   const registered: Array<{ description: string; execute: never }> = [];
   const pi = {
@@ -90,18 +96,34 @@ function startExtension(): {
     registerTool(tool: { name: string; description: string; execute: never }) {
       if (tool.name === "subagent") registered.push(tool);
     },
-    events: { on() {}, emit() {} },
+    events: { on() {}, emit(name: string, request: SubagentVisibilityRequest) {
+      if (name === SUBAGENT_VISIBILITY_REQUEST) request.visible = (provider) => provider !== "disabled";
+    } },
   };
   subagentsExtension(pi as never);
   return {
     registered: registered as never,
+    checks,
+    async beforePrompt() {
+      for (const handler of handlers.get("before_agent_start") ?? []) await handler({}, current);
+    },
+    async shutdown() {
+      for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, current);
+    },
     async start(cwd: string) {
       const context = {
         cwd,
         model: undefined,
-        modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true },
+        modelRegistry: {
+          find: (provider: string, id: string) => {
+            checks.push(provider + "/" + id);
+            return id === "missing" ? undefined : { provider, id };
+          },
+          hasConfiguredAuth: ({ provider }: { provider: string }) => provider !== "signed-out",
+        },
         sessionManager: { getSessionDir: () => join(cwd, "sessions"), getSessionId: () => "s", getSessionFile: () => join(cwd, "sessions", "s.jsonl") },
       };
+      current = context;
       for (const handler of handlers.get("session_start") ?? []) await handler({}, context);
     },
   };
@@ -123,12 +145,82 @@ function withAgentDir<T>(context: { after(callback: () => void): void }, run: (d
   return run({ agentDir, project });
 }
 
-test("with no profile added, the tool is registered once and its description is the usual one", async (context) => {
+test("with no configured profile the model works directly without a speculative run or status", async (context) => {
   await withAgentDir(context, async ({ project }) => {
     const { registered, start } = startExtension();
     await start(project);
     assert.equal(registered.length, 1, "nothing to add, so no second registration");
-    assert.doesNotMatch(registered[0].description, /Subagents the user added/);
+    assert.match(registered[0].description, /Do the work directly/);
+    assert.doesNotMatch(registered[0].description, /explore|reviewer|worker|hacker/);
+  });
+});
+
+test("only usable profiles are disclosed, an omitted agent or an unavailable one gets actionable alternatives", async (context) => {
+  await withAgentDir(context, async ({ agentDir, project }) => {
+    writeFileSync(join(agentDir, "subagent-settings.json"), JSON.stringify({
+      models: { explore: "disabled/read", reviewer: "active/review", worker: "missing-format", hacker: "signed-out/key" },
+    }));
+    writeFileSync(join(agentDir, "agents", "gone.md"), "---\nname: gone\nmodel: active/missing\n---\n");
+    const { registered, start, shutdown } = startExtension();
+    context.after(shutdown);
+    await start(project);
+    const tool = registered.at(-1)!;
+    assert.match(tool.description, /always specify agent by name/);
+    assert.match(tool.description, /reviewer: Independent code review/);
+    assert.doesNotMatch(tool.description, /explore|worker|hacker|gone|active\/review/);
+    for (const [agent, reason] of [
+      [undefined, "未指定 agent"], ["explore", "已停用"], ["worker", "模型格式无效"],
+      ["hacker", "尚未认证"], ["gone", "未找到配置的模型"],
+    ]) {
+      await assert.rejects(tool.execute("test", { agent, task: "inspection" }, undefined, undefined, {}),
+        (error: Error) => error.message.includes(reason!) && error.message.includes("可用：reviewer"));
+    }
+    const status = await tool.execute("test", { action: "status" }, undefined, undefined, {});
+    assert.match(status.content[0].text, /已停用/);
+    assert.match(status.content[0].text, /尚未认证/);
+  });
+});
+
+test("only relevant settings changes refresh the next prompt, and unchanged availability keeps the schema stable", async (context) => {
+  await withAgentDir(context, async ({ agentDir, project }) => {
+    const { registered, start, checks, beforePrompt, shutdown } = startExtension();
+    const settings = join(agentDir, "subagent-settings.json");
+    writeFileSync(settings, JSON.stringify({ models: { worker: "active/code" } }));
+    await start(project);
+    const initial = registered.length;
+    await beforePrompt();
+    for (const change of [{ agentDir: "other" }, { agentDir, cwd: "other" }, { agentDir, provider: "other" }]) {
+      subagentSettingsChanged.publish(change);
+      await beforePrompt();
+    }
+    assert.deepEqual(checks, ["active/code"]);
+    writeFileSync(settings, JSON.stringify({ models: { worker: "active/code2" } }));
+    subagentSettingsChanged.publish({ agentDir });
+    subagentSettingsChanged.publish({ agentDir, provider: "active" });
+    await beforePrompt();
+    assert.deepEqual(checks, ["active/code", "active/code2"]);
+    assert.equal(registered.length, initial);
+    writeFileSync(settings, '{"models":{}}');
+    subagentSettingsChanged.publish({ agentDir });
+    await beforePrompt();
+    assert.match(registered.at(-1)!.description, /Do the work directly/);
+    await shutdown();
+    writeFileSync(settings, JSON.stringify({ models: { worker: "active/code3" } }));
+    subagentSettingsChanged.publish({ agentDir });
+    await beforePrompt();
+    assert.equal(registered.length, initial + 1);
+  });
+});
+
+test("a malformed explicit override cannot dispatch with the file model or a legacy fallback", async (context) => {
+  await withAgentDir(context, async ({ agentDir, project }) => {
+    writeFileSync(join(agentDir, "agents", "worker.md"), "---\nname: worker\nmodel: active/file\n---\n");
+    writeFileSync(join(agentDir, "subagent-settings.json"), '{"model":"active/legacy","models":{"worker":42}}');
+    const { registered, start, shutdown } = startExtension();
+    context.after(shutdown);
+    await start(project);
+    assert.doesNotMatch(registered.at(-1)!.description, /worker/);
+    await assert.rejects(registered[0].execute("bad", { agent: "worker", task: "inspect" }, undefined, undefined, {}), /配置无效/);
   });
 });
 

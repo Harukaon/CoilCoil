@@ -23,3 +23,16 @@ test("a queued prompt stays listed while its promotion is in flight", () => {
 test("the entry only leaves once the runtime drops it from the queue", () => {
   assert.deepEqual(selectQueuedPrompts(withQueue([])), []);
 });
+
+test("only the entry claimed by the drain shows as sending on update and restore", () => {
+  const queue: QueuedPrompt[] = [
+    { id: "q1", text: "发送中", queuedAt: 1, sending: true },
+    { id: "q2", text: "可介入", queuedAt: 2 },
+  ];
+  const restored = conversationMessagesReducer(EMPTY_CONVERSATION_MESSAGES, {
+    type: "snapshot", sessionPath: "/session", messages: [], promptQueue: queue, revision: 1,
+  });
+  for (const state of [withQueue(queue), restored]) {
+    assert.deepEqual(selectQueuedPrompts(state).map((item) => item.status), ["sending", "queued"]);
+  }
+});

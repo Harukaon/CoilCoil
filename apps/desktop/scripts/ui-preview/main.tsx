@@ -14,6 +14,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryWorkspace } from "../../src/renderer/src/features/memory/MemoryWorkspace";
 import { InspectorPane } from "../../src/renderer/src/features/inspector/InspectorPane";
 import { ProviderModelCard, type EditableModel } from "../../src/renderer/src/features/settings/ModelSettings";
+import { SubagentSettings } from "../../src/renderer/src/features/settings/SubagentSettings";
 import { RuntimePanel } from "../../src/renderer/src/features/runtime/RuntimePanel";
 import { OnboardingAgentSetup } from "../../src/renderer/src/features/onboarding/OnboardingAgentSetup";
 import "../../src/renderer/src/features/settings/settings.css";
@@ -263,7 +264,15 @@ function ModelCatalogPreview(): React.JSX.Element {
   );
 }
 
-/** 右侧「运行时」面板，用来看没配模型的子 Agent 那一行长什么样。 */
+const previewConfiguration = {
+  models: [
+    { provider: "pierce", providerName: "Pierce", id: "glm-5.3-flash", name: "GLM 5.3 Flash", configured: true },
+    { provider: "pierce", providerName: "Pierce", id: "gpt-5.6-luna", name: "GPT 5.6 Luna", configured: true },
+    { provider: "pierce", providerName: "Pierce", id: "gpt-5.6-sol", name: "GPT 5.6 Sol", configured: true },
+  ],
+} as never;
+
+/** 右侧「运行时」面板。 */
 function RuntimePanelPreview(): React.JSX.Element {
   // 分区默认折叠，截图前先把要看的那个点开——和用户点它是同一条路径。
   useEffect(() => {
@@ -283,13 +292,7 @@ function RuntimePanelPreview(): React.JSX.Element {
         tokenUsage={{ input: 12000, output: 3400, cacheRead: 0, cacheWrite: 0, total: 15400, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } as never}
         contextUsage={{ used: 15400, total: 400000, percent: 3.85 } as never}
         cwd="/Users/hao/Desktop/feedmob"
-        configuration={{
-          models: [
-            { provider: "pierce", providerName: "Pierce", id: "glm-5.3-flash", name: "GLM 5.3 Flash", configured: true },
-            { provider: "pierce", providerName: "Pierce", id: "gpt-5.6-luna", name: "GPT 5.6 Luna", configured: true },
-            { provider: "pierce", providerName: "Pierce", id: "gpt-5.6-sol", name: "GPT 5.6 Sol", configured: true },
-          ],
-        } as never}
+        configuration={previewConfiguration}
         inspection={{
           tools: [],
           mcpServers: [],
@@ -297,7 +300,6 @@ function RuntimePanelPreview(): React.JSX.Element {
           effectiveSystemPrompt: "",
           estimates: { total: 15400, system: 2000, tools: 1200, messages: 12200 },
           capabilities: { editSystemPrompt: true, removeOriginalSessionItems: false, removeOriginalSessionItemsReason: "" },
-          subagent: { models: previewModels },
         } as never}
       />
     </div>
@@ -323,6 +325,8 @@ const panel = parameters.get("panel");
 const root = createRoot(document.getElementById("root")!);
 if (panel === "runtime") {
   root.render(<RuntimePanelPreview />);
+} else if (panel === "subagents") {
+  root.render(<SubagentSettings configuration={previewConfiguration} cwd="/Users/hao/Desktop/feedmob" />);
 } else if (panel === "onboarding-agents") {
   root.render(<OnboardingAgentsPreview />);
 } else if (panel === "models") {

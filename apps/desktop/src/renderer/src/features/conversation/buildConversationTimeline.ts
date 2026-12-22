@@ -59,17 +59,6 @@ export function buildConversationTimeline(
   }
   ordered.sort((left, right) => left.order - right.order);
 
-  const grouped: TimelineItem[] = [];
-  for (const item of ordered) {
-    if (item.kind === "tool") {
-      const previous = grouped.at(-1);
-      if (previous?.kind === "tools") previous.tools.push(item.tool);
-      else grouped.push({ kind: "tools", order: item.order, tools: [item.tool] });
-    } else {
-      grouped.push(item);
-    }
-  }
-
   const turns: ConversationTimelineItem[] = [];
   // A compaction rule is a divider, never part of a turn: whatever follows it is
   // a fresh turn, because the model's view of everything above just changed.
@@ -78,10 +67,10 @@ export function buildConversationTimeline(
   // 还是同一轮在接着说；它要是再报一次模型名，看上去就像模型又答了一遍。所以这
   // 里记一笔，让下半截知道自己是被切开的，而不是新起的。
   let lastTurn: ConversationTimelineItem | undefined;
-  const pending = [...compactionMarks].sort((left, right) => left.order - right.order);
+  let nextMark = 0;
   const drainMarksBefore = (order: number): void => {
-    while (pending.length && pending[0].order <= order) {
-      const mark = pending.shift()!;
+    while (nextMark < compactionMarks.length && compactionMarks[nextMark].order <= order) {
+      const mark = compactionMarks[nextMark++];
       // 落在同一处的几条合成一段，共用一道线：一次清理紧跟着一次压缩失败是长会话
       // 的常态，画成两道挨着的横线只是看着乱。
       const previous = turns.at(-1);
@@ -89,15 +78,25 @@ export function buildConversationTimeline(
       else turns.push({ kind: "compaction", order: mark.order, marks: [mark] });
     }
   };
-  for (const item of grouped) {
-    drainMarksBefore(item.order);
+  for (const entry of ordered) {
+    // Check every call before coalescing tools. A group spanning a divider
+    // would otherwise pull all later calls up to the first call's position.
+    drainMarksBefore(entry.order);
+    const previous = turns.at(-1);
+    const lastItem = previous?.kind === "agent" ? previous.items.at(-1) : undefined;
+    if (entry.kind === "tool" && lastItem?.kind === "tools") {
+      lastItem.tools.push(entry.tool);
+      continue;
+    }
+    const item: TimelineItem = entry.kind === "tool"
+      ? { kind: "tools", order: entry.order, tools: [entry.tool] }
+      : entry;
     if (item.kind === "message" && item.message.role === "user") {
       lastTurn = { kind: "user", order: item.order, message: item.message };
       turns.push(lastTurn);
       continue;
     }
     const model = item.kind === "message" && item.message.role === "assistant" ? item.message.model : undefined;
-    const previous = turns.at(-1);
     if (previous?.kind === "agent") {
       previous.items.push(item);
       previous.model ??= model;

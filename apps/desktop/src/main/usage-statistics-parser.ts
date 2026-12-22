@@ -9,6 +9,8 @@ export interface IndexedUsageRequest extends UsageRequest {
   complete: boolean;
   cacheWrite1hTokens?: number;
   copied?: boolean;
+  generationStartMs?: number;
+  hiddenReasoning?: boolean;
 }
 export interface UsageParserState {
   sessionId: string;
@@ -19,7 +21,7 @@ export interface UsageParserState {
   subagent: boolean;
   lastAssistantKey?: string;
   pendingRequestId?: string;
-  pendingMetrics?: { outputTokens: number; totalMs?: number; firstTokenMs?: number };
+  pendingMetrics?: { outputTokens: number; totalMs?: number; firstTokenMs?: number; generationStartMs?: number; hiddenReasoning?: boolean };
   forkTimestamp?: string;
 }
 export const usageObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -51,8 +53,13 @@ export function normalizeIndexedUsage(value: UsageRequest & Partial<IndexedUsage
   const result: IndexedUsageRequest = { ...value, dedupKey: value.dedupKey ?? value.id, complete: value.complete ?? true,
     date: usageLocalDate(value.timestamp, timezone), origin: value.origin ?? "external", costKind: value.costUSD === undefined ? "unknown" : value.costKind === "estimated" ? "estimated" : "reported" };
   result.durationMs = finite(value.durationMs); result.firstTokenMs = finite(value.firstTokenMs);
+  result.generationStartMs = finite(value.generationStartMs);
+  result.hiddenReasoning = value.hiddenReasoning === true ? true : undefined;
   result.tokensPerSecond = result.durationMs !== undefined && result.firstTokenMs !== undefined
-    ? outputTokensPerSecond(result.outputTokens, result.durationMs, result.firstTokenMs)
+    ? outputTokensPerSecond(result.outputTokens, result.durationMs, result.firstTokenMs, {
+      generationStartMs: result.generationStartMs,
+      hiddenReasoning: result.hiddenReasoning,
+    })
     : undefined;
   return result;
 }
@@ -108,10 +115,21 @@ export function parseUsageRecord(record: unknown, state: UsageParserState, path:
     if (!text(metrics.requestId) && previous && record.parentId === previous.messageId && previous.durationMs === undefined && number(metrics.outputTokens) === previous.outputTokens) {
       previous.durationMs = finite(metrics.totalMs);
       previous.firstTokenMs = finite(metrics.firstTokenMs);
-      previous.tokensPerSecond = outputTokensPerSecond(previous.outputTokens, previous.durationMs ?? 0, previous.firstTokenMs);
+      previous.generationStartMs = finite(metrics.generationStartMs);
+      previous.hiddenReasoning = metrics.hiddenReasoning === true ? true : undefined;
+      previous.tokensPerSecond = outputTokensPerSecond(previous.outputTokens, previous.durationMs ?? 0, previous.firstTokenMs, {
+        generationStartMs: previous.generationStartMs,
+        hiddenReasoning: previous.hiddenReasoning,
+      });
     } else {
       state.pendingRequestId = text(metrics.requestId);
-      state.pendingMetrics = { outputTokens: number(metrics.outputTokens), totalMs: finite(metrics.totalMs), firstTokenMs: finite(metrics.firstTokenMs) };
+      state.pendingMetrics = {
+        outputTokens: number(metrics.outputTokens),
+        totalMs: finite(metrics.totalMs),
+        firstTokenMs: finite(metrics.firstTokenMs),
+        generationStartMs: finite(metrics.generationStartMs),
+        hiddenReasoning: metrics.hiddenReasoning === true ? true : undefined,
+      };
     }
     return;
   }
@@ -176,7 +194,12 @@ export function parseUsageRecord(record: unknown, state: UsageParserState, path:
   };
   if (piMessage && state.pendingMetrics?.outputTokens === outputTokens) {
     value.durationMs = state.pendingMetrics.totalMs; value.firstTokenMs = state.pendingMetrics.firstTokenMs;
-    value.tokensPerSecond = outputTokensPerSecond(outputTokens, value.durationMs ?? 0, value.firstTokenMs);
+    value.generationStartMs = state.pendingMetrics.generationStartMs;
+    value.hiddenReasoning = state.pendingMetrics.hiddenReasoning;
+    value.tokensPerSecond = outputTokensPerSecond(outputTokens, value.durationMs ?? 0, value.firstTokenMs, {
+      generationStartMs: value.generationStartMs,
+      hiddenReasoning: value.hiddenReasoning,
+    });
   }
   records.set(dedupKey, chooseUsageSnapshot(records.get(dedupKey), value));
   if (piMessage) { state.lastAssistantKey = dedupKey; state.pendingRequestId = undefined; state.pendingMetrics = undefined; }

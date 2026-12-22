@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { app, BrowserWindow, dialog, session, sharedTexture, shell, type Session, type WebContents } from "electron";
 import type { BrowserCaret, BrowserElementSelection, BrowserPageEvent, BrowserStateSnapshot, BrowserTabSnapshot } from "../shared/desktop-api";
-import { EMPTY_BROWSER_DOCUMENT, SESSION_TAB_LIMIT, assertBrowserTabCapacity, isSettledAgentBlank, type BrowserTabOwner } from "./browser-agent-tabs";
+import { BrowserBlankChecks, SESSION_TAB_LIMIT, assertBrowserTabCapacity, committedAgentBlank, type BrowserTabOwner } from "./browser-agent-tabs";
 import { captureGuestFrame } from "./browser-capture";
 import { BrowserCdpBridge } from "./browser-cdp-bridge";
 import { BrowserElementPicker } from "./browser-element-picker";
@@ -16,9 +16,11 @@ import { PageDialogs } from "./browser-page-dialogs";
 import { PageDrags, parseFileDrop } from "./browser-page-drags";
 import { isPrintRequest, PageRequests } from "./browser-page-requests";
 import { PageSelects } from "./browser-page-selects";
-import { loadGuestUrl, normalizeBrowserUrl } from "./browser-navigation";
+import { loadGuestDocument, loadGuestUrl, normalizeBrowserUrl, watchBrowserNavigation } from "./browser-navigation";
 import { BrowserSurfaceStream } from "./browser-frame-stream";
 import { createOffscreenPage, resizeOffscreenPage } from "./browser-offscreen";
+import { BrowserTabPower } from "./browser-tab-power";
+import { safeUrlOrigin } from "./process-health";
 import { applyGuestUserAgent, browserIdentityEnvironment, configureBrowserIdentity, installChromeObject } from "./browser-user-agent";
 import {
   DEFAULT_BROWSER_SCOPE_ID as DEFAULT_SCOPE_ID,
@@ -50,6 +52,7 @@ export class BrowserRuntimeManager {
   private readonly elementPicker = new BrowserElementPicker();
   private readonly activeTabIds = new Map<string, string>();
   private uiScopeId = DEFAULT_SCOPE_ID;
+  private snapshotRevision = 0;
   /**
    * 网页版、手机正看着的会话。它们和桌面窗口不是一个界面：只登记在这里，决定哪些会话
    * 的标签页变化要推过去；不能去改 uiScopeId，那是桌面窗口的——以前改了，网页版一打开
@@ -80,12 +83,20 @@ export class BrowserRuntimeManager {
   private readonly identityReady = new Set<string>();
   /** One in-flight creation per scope; see ensureActiveTab. */
   private readonly pendingEnsure = new Map<string, Promise<BrowserTab>>();
-  /** A finished turn may leave a blank page whose last load event is still pending. */
-  private readonly settledAgentScopes = new Map<string, number>();
-  private settlementSequence = 0;
-  private readonly pendingBlankChecks = new Set<string>();
+  private readonly blanks = new BrowserBlankChecks(this.tabs, {
+    reveal: (tab) => this.revealTab(tab),
+    close: (tab, reason) => {
+      this.logTab("info", "tab.blank_cleaned", tab, { reason });
+      this.closeTab(tab.id, tab.scopeId);
+    },
+    failed: (tab, reason, error) => this.logTab("warn", "tab.blank_check_failed", tab, { reason }, error),
+  });
   /** 网页弹的 alert/confirm/prompt 挂在标签页上，面板里回答，不弹系统对话框。 */
-  private readonly dialogs = new PageDialogs(() => this.publish());
+  private readonly dialogs = new PageDialogs((id) => {
+    const tab = this.tabs.get(id);
+    if (tab?.pendingReveal && this.dialogs.snapshot(id)) this.revealTab(tab);
+    else this.publish();
+  });
   private readonly drags = new PageDrags();
   private readonly pageCursors = new PageCursors((tabId, cursor) =>
     this.publishPageEvent({ tabId, kind: "cursor", cursor }));
@@ -113,6 +124,8 @@ export class BrowserRuntimeManager {
   private readonly inputForwarders = new WeakMap<WebContents, PageInputForwarder>();
   /** 用户正看着的那张离屏页面的画面，画到面板里（见 browser-frame-stream.ts）。 */
   private readonly frames: BrowserSurfaceStream;
+  /** 后台标签页的动态节流、焦点模拟收放与主线程卡死监测（见 browser-tab-power.ts）。 */
+  private readonly power: BrowserTabPower;
   private disposed = false;
   /**
    * App 界面重载、崩溃重开：标签页都是离屏页面，不跟着界面走，一张都不关。界面那边的
@@ -143,11 +156,12 @@ export class BrowserRuntimeManager {
       },
     });
     this.cdp = new BrowserCdpBridge({
-      onAgentActivated: (scopeId) => {
+      onClientConnected: (scopeId) => {
         // Before a session exists, external clients use the workspace's draft scope.
         if (isAbsolute(scopeId)) this.noteScopeWorkspace(scopeId, scopeId);
-        this.onAgentActivated(scopeId);
       },
+      onAgentBlankAdopted: (tab, activate) => this.stageBlank(tab, activate),
+      onAgentScript: (tab) => this.blanks.check(tab, "content"),
       ensureActiveTab: (scopeId) => this.ensureAgentTab(scopeId),
       browserVersion: (scopeId) => ({
         protocolVersion: "1.3", product: `Chrome/${process.versions.chrome}`, revision: "",
@@ -158,7 +172,7 @@ export class BrowserRuntimeManager {
       tabList: (scopeId) => this.tabList(scopeId),
       blankPlaceholder: (scopeId) => this.tabsForScope(scopeId).find((tab) =>
         tab.guest && !tab.guest.isDestroyed() && isReusableBlankTab(tab, tab.guest.getURL(), tab.guest.isLoading())),
-      noteAgentUse: (tab) => this.noteAgentUse(tab),
+      noteAgentUse: (tab, created) => this.noteAgentUse(tab, created),
       noteAgentPointer: (tab) => this.pageCursors.agentMoved(tab.id),
       selectTab: (id, scopeId) => { this.selectTab(id, scopeId); },
       closeTab: (id, scopeId) => { this.closeTab(id, scopeId); },
@@ -170,18 +184,22 @@ export class BrowserRuntimeManager {
       windowBounds: (tab) => this.windowBounds(tab),
       windowForTab: (tab) => this.windowForTab(tab),
       setContentsSize: (tab, params) => this.setContentsSize(tab, params),
-      setAgentFocusEmulation: (tab, enabled) => this.setFocusEmulation(tab, "agent", enabled),
+      setAgentFocusEmulation: (tab, enabled) => this.power.setFocusEmulation(tab, "agent", enabled),
       pageDrags: this.drags,
+      beginTabCommand: (tab, method, params) => this.power.beginCommandAsync(tab, method, params),
+      endTabCommand: (tab) => this.power.endCommand(tab),
+      syncTabPower: (tab) => this.power.syncTab(tab),
+      onCdpCommandTimeout: (tab, method, durationMs, error) => this.logTab("warn", "tab.cdp_timeout", tab, { method, durationMs }, error),
+    });
+    this.power = new BrowserTabPower(this.tabs, {
+      isWatched: (tab) => this.panelVisible && this.activeTab(this.uiScopeId) === tab && tab.phase !== "closing",
+      onUnresponsive: (tab) => this.logTab("warn", "tab.unresponsive", tab),
+      onResponsive: (tab) => this.logTab("info", "tab.responsive", tab),
+      onThrottleChange: (tab, throttled) => this.logTab("info", throttled ? "tab.throttled" : "tab.unthrottled", tab),
     });
     // 窗口最小化、隐藏、⌘H 隐藏整个 App、被别的窗口完全挡住（macOS 也发 hide，但 isVisible
     // 还是 true）时，面板谁也看不见：正看着的那张也降到一秒一帧。页面大小不变，Agent 照常用。
-    const covered = (value: boolean) => (): void => {
-      this.frames.setDisplayed(!value && !window.isDestroyed() && window.isVisible() && !window.isMinimized());
-    };
-    window.on("hide", covered(true));
-    window.on("minimize", covered(true));
-    window.on("show", covered(false));
-    window.on("restore", covered(false));
+    this.power.attachWindow(window, (displayed) => this.frames.setDisplayed(displayed));
     this.window.webContents.on("did-start-navigation", this.handleHostReload);
     this.window.webContents.on("render-process-gone", this.handleHostGone);
   }
@@ -189,6 +207,8 @@ export class BrowserRuntimeManager {
   get token(): string {
     return this.cdp.token;
   }
+
+  healthTabInfo() { return this.power.healthTabInfo(); }
 
   /** What an agent asked the browser to do most recently. See the bridge's ring. */
   recentCdpCommands(): Array<{ method: string; msAgo: number }> {
@@ -212,6 +232,7 @@ export class BrowserRuntimeManager {
   state(scopeId = this.uiScopeId): BrowserStateSnapshot {
     return {
       scopeId,
+      revision: ++this.snapshotRevision,
       tabs: orderTabsForUi(this.tabs.values(), scopeId)
         .map(({ tab }) => this.tabSnapshot(tab)),
       activeTabId: this.activeTab(scopeId)?.id,
@@ -321,18 +342,15 @@ export class BrowserRuntimeManager {
     const moving = from && from !== to && this.tabsForScope(to).length === 0 ? this.tabsForScope(from) : [];
     if (moving.length === 0) return this.state(to);
     for (const tab of moving) {
-      this.cdp.announceDestroyed(tab);
+      if (tab.announced) this.cdp.announceDestroyed(tab);
       tab.scopeId = to;
-      // 浏览器面板开着时，草稿会先垫一张空白页。它还停在空白页就当桥自己垫的那张：
-      // Agent 第一次 new_page 直接拿它用，不然新会话一开头就是「空白页 + 真页面」两张。
-      // 这张常常刚垫出来、还没加载完（面板一打开就垫，紧接着就发了消息），所以这里只看
-      // 「还没去别处」；真要拿去用时，isReusableBlankTab 会再确认它已就绪、仍是空白页。
-      const url = tab.guest && !tab.guest.isDestroyed() ? tab.guest.getURL() : "";
-      if (!url || /^about:blank$/i.test(url)) tab.implicit = true;
-      this.cdp.announceCreated(tab);
+      // Preserve how the tab was opened. An explicitly added blank is
+      // still the user's page after the first message promotes the draft.
+      if (tab.announced) this.cdp.announceCreated(tab);
     }
     const active = this.activeTabIds.get(from);
     this.activeTabIds.delete(from);
+    this.blanks.resume(from);
     if (active) this.activeTabIds.set(to, active);
     const zoom = this.zoomFactors.get(from);
     this.zoomFactors.delete(from);
@@ -387,7 +405,7 @@ export class BrowserRuntimeManager {
   async createTab(rawUrl?: string, activate = true, scopeId = this.uiScopeId, placeholder = false): Promise<BrowserStateSnapshot> {
     if (placeholder) {
       // 面板给空会话垫的那一张：判断「一张都没有」和建在同一步里，不和 Agent 开页抢。
-      if (this.tabsForScope(scopeId).length > 0) return this.state(scopeId);
+      if (this.tabsForScope(scopeId).some(tab => !tab.pendingReveal)) return this.state(scopeId);
       // Agent 开了真正的页面后这张会被收掉（dropBlankPlaceholders），那不算出错。
       await this.createCdpTab(rawUrl, activate, scopeId, true, "user").catch(() => undefined);
       return this.state(scopeId);
@@ -399,51 +417,35 @@ export class BrowserRuntimeManager {
   /** Only unused, fully loaded automatic placeholders can be replaced by a real page. */
   private dropBlankPlaceholders(scopeId: string, keepId: string): void {
     for (const tab of this.tabsForScope(scopeId)) {
-      if (tab.id === keepId || !tab.guest || tab.guest.isDestroyed()) continue;
-      if (!isReusableBlankTab(tab, tab.guest.getURL(), tab.guest.isLoading())) continue;
-      this.checkAndCleanBlank(tab, "unused_placeholder");
+      if (tab.id !== keepId && tab.implicit) this.blanks.check(tab, "unused_placeholder");
     }
   }
 
   setAgentRunning(scopeId: string, running: boolean): void {
-    if (running) this.settledAgentScopes.delete(scopeId);
-    else {
-      this.settledAgentScopes.set(scopeId, ++this.settlementSequence);
-      this.cleanupSettledAgentBlanks(scopeId);
-    }
+    if (running) this.blanks.resume(scopeId);
+    else this.blanks.settle(scopeId, this.tabsForScope(scopeId));
   }
 
-  /** End of the agent turn, never between createTarget and its following navigate. */
-  cleanupSettledAgentBlanks(scopeId: string): void {
-    if (!this.settledAgentScopes.has(scopeId)) return;
-    for (const tab of this.tabsForScope(scopeId)) {
-      if (!tab.guest || tab.guest.isDestroyed()) continue;
-      if (!isSettledAgentBlank(tab, tab.guest.getURL(), tab.guest.isLoading())) continue;
-      this.checkAndCleanBlank(tab, "agent_turn_settled");
-    }
+  /** Keep the target available to CDP without taking over the user's panel. */
+  private stageBlank(tab: BrowserTab, activate: boolean): void {
+    tab.pendingReveal = { activate };
+    this.selectNeighbor(tab, this.tabsForScope(tab.scopeId));
+    this.publish();
   }
 
-  private checkAndCleanBlank(tab: BrowserTab, reason: "unused_placeholder" | "agent_turn_settled"): void {
-    const guest = tab.guest;
-    if (!guest || guest.isDestroyed() || this.pendingBlankChecks.has(tab.id)) return;
-    const settlement = this.settledAgentScopes.get(tab.scopeId);
-    this.pendingBlankChecks.add(tab.id);
-    void guest.executeJavaScript(EMPTY_BROWSER_DOCUMENT).then((empty: unknown) => {
-      if (empty !== true || this.tabs.get(tab.id) !== tab || guest.isDestroyed()) return;
-      const eligible = reason === "agent_turn_settled"
-        ? settlement !== undefined && this.settledAgentScopes.get(tab.scopeId) === settlement && isSettledAgentBlank(tab, guest.getURL(), guest.isLoading())
-        : isReusableBlankTab(tab, guest.getURL(), guest.isLoading());
-      if (!eligible) return;
-      this.logTab("info", "tab.blank_cleaned", tab, { reason });
-      this.closeTab(tab.id, tab.scopeId);
-    }).catch((error) => {
-      if (!guest.isDestroyed()) this.logTab("warn", "tab.blank_check_failed", tab, { reason }, error);
-    }).finally(() => this.pendingBlankChecks.delete(tab.id));
+  private revealTab(tab: BrowserTab): void {
+    if (!tab.pendingReveal || this.tabs.get(tab.id) !== tab) return;
+    const { activate } = tab.pendingReveal;
+    delete tab.pendingReveal;
+    if (activate || !this.activeTabIds.has(tab.scopeId)) this.selectTab(tab.id, tab.scopeId);
+    else this.publish();
+    if (activate) this.onAgentActivated(tab.scopeId);
   }
 
   private logTab(level: "info" | "warn" | "error", event: string, tab: BrowserTab, data: Record<string, unknown> = {}, error?: unknown): void {
+    const origin = tab.guest && !tab.guest.isDestroyed() ? safeUrlOrigin(tab.guest.getURL()) : undefined;
     this.log(level, event, { scopeId: tab.scopeId, tabId: tab.id, owner: tab.owner, implicit: tab.implicit === true,
-      partition: tab.partition, currentCount: this.tabsForScope(tab.scopeId).length, limit: SESSION_TAB_LIMIT, ...data }, error);
+      ...(origin ? { origin } : {}), partition: tab.partition, currentCount: this.tabsForScope(tab.scopeId).length, limit: SESSION_TAB_LIMIT, ...data }, error);
   }
 
   /** Reserve synchronously before creation awaits; unannounced targets remain hidden from CDP. */
@@ -468,9 +470,11 @@ export class BrowserRuntimeManager {
     };
     this.tabs.set(id, tab);
     this.logTab("info", "tab.created", tab);
-    if (activate || !this.activeTabIds.has(scopeId)) this.activeTabIds.set(scopeId, id);
-    // 标签条上立刻出现一个「新标签页」，页面建好再换成真的标题。
-    this.publish();
+    if (owner === "agent") tab.pendingReveal = { activate: activate && !implicit };
+    else {
+      if (activate || !this.activeTabIds.has(scopeId)) this.activeTabIds.set(scopeId, id);
+      this.publish();
+    }
     return tab;
   }
 
@@ -488,6 +492,7 @@ export class BrowserRuntimeManager {
     this.installTabEvents(tab);
     this.installGuestTeardown(tab, page.webContents);
     this.installPageFeedback(tab, page.webContents);
+    this.power.watchGuest(tab, page.webContents);
     this.dialogs.install(tab.id, page.webContents);
     await loadGuestUrl(page.webContents, DEFAULT_URL);
     await this.attachDebugger(tab);
@@ -526,6 +531,7 @@ export class BrowserRuntimeManager {
     const tab = this.panelVisible ? this.activeTab(this.uiScopeId) : undefined;
     const watched = tab && tab.phase !== "closing" ? tab : undefined;
     this.frames.watch(watched?.id, watched?.guest);
+    this.power.refreshAll();
   }
 
   /** 页面自己没了（被系统回收、异常销毁）：这张标签页跟着关掉。 */
@@ -539,6 +545,7 @@ export class BrowserRuntimeManager {
 
   private async finishTabCreation(tab: BrowserTab): Promise<void> {
     await this.refreshPageTargetIdentity(tab);
+    if (this.tabs.get(tab.id) !== tab || tab.phase === "closing") throw new Error("标签页已关闭。");
     tab.phase = "ready";
     tab.announced = true;
     this.refreshViewportOverrides();
@@ -579,7 +586,7 @@ export class BrowserRuntimeManager {
     const tab = this.createTabRecord(activate, scopeId, implicit, owner);
     try {
       await this.attachOffscreen(tab);
-      await loadGuestUrl(tab.guest!, url);
+      if (url !== DEFAULT_URL) await loadGuestDocument(this.guestOf(tab), url);
       await this.finishTabCreation(tab);
     } catch (error) {
       this.logTab("error", "tab.creation_failed", tab, {}, error);
@@ -588,7 +595,11 @@ export class BrowserRuntimeManager {
       throw error;
     }
     if (owner === "agent") {
-      if (!implicit) this.dropBlankPlaceholders(scopeId, tab.id);
+      if (!implicit) this.dropBlankPlaceholders(tab.scopeId, tab.id);
+      this.blanks.ready(tab);
+    } else if (tab.implicit && this.tabsForScope(tab.scopeId).some((other) => other.owner === "agent" && !other.implicit && other.announced)) {
+      // The Agent can finish creating its page before the UI placeholder finishes.
+      this.blanks.check(tab, "unused_placeholder");
     }
     return tab;
   }
@@ -647,6 +658,10 @@ export class BrowserRuntimeManager {
     const tab = this.tabs.get(id);
     if (!tab) throw new Error("浏览器标签页不存在。");
     if (tab.scopeId !== scopeId) return this.state(scopeId);
+    if (tab.pendingReveal) {
+      tab.pendingReveal.activate = true;
+      return this.state(scopeId);
+    }
     this.elementPicker.cancel();
     if (this.activeTabIds.get(scopeId) !== id) this.pageCursors.switched(id);
     this.activeTabIds.set(scopeId, id);
@@ -660,25 +675,15 @@ export class BrowserRuntimeManager {
   closeTab(id: string, scopeId = this.uiScopeId): BrowserStateSnapshot {
     const tab = this.tabs.get(id);
     if (!tab || tab.scopeId !== scopeId) return this.state(scopeId);
-    this.elementPicker.cancel();
-    // 接替的那一张只从当前工作区里面挑，绝不能让一个 Agent 的当前页变成另一个
-    // 文件夹的页面。
-    const order = this.tabsForScope(scopeId).map((item) => item.id);
-    const index = order.indexOf(id);
     this.closeTabRecord(tab);
-    if (this.activeTabIds.get(scopeId) === id) {
-      const next = order[index + 1] ?? order[index - 1];
-      if (next) this.activeTabIds.set(scopeId, next);
-      else this.activeTabIds.delete(scopeId);
-      // The promoted tab is now the visible one and must drop its parked viewport.
-      this.refreshViewportOverrides();
-    }
     this.publish();
     return this.state(scopeId);
   }
 
   async navigate(rawUrl: string, scopeId = this.uiScopeId): Promise<BrowserStateSnapshot> {
     const tab = await this.userTab(scopeId);
+    tab.implicit = false;
+    tab.userInputAt = Date.now();
     await loadGuestUrl(this.guestOf(tab), normalizeBrowserUrl(rawUrl));
     return this.state(scopeId);
   }
@@ -719,7 +724,7 @@ export class BrowserRuntimeManager {
     const contents = tab.guest;
     if (!contents || contents.isDestroyed()) return;
     if (input.kind === "focus") {
-      void this.setFocusEmulation(tab, "user", input.focused);
+      void this.power.setFocusEmulation(tab, "user", input.focused);
       return;
     }
     if (!this.shownTab(scopeId, tabId)) return;
@@ -750,28 +755,6 @@ export class BrowserRuntimeManager {
   }
 
   /**
-   * 页面「以为自己有焦点」：Agent 和用户任何一边要就开着，两边都不要才关（见
-   * BrowserTab.focusEmulation）。离屏页面本来永远没有焦点，不开的话输入框不闪光标、
-   * 有的网页不响应键盘。
-   */
-  private async setFocusEmulation(tab: BrowserTab, who: "agent" | "user", enabled: boolean): Promise<void> {
-    const state = tab.focusEmulation ?? { agent: false, user: false, applied: false };
-    state[who] = enabled;
-    tab.focusEmulation = state;
-    const wanted = state.agent || state.user;
-    if (wanted === state.applied) return;
-    const contents = tab.guest;
-    if (!contents || contents.isDestroyed() || !contents.debugger.isAttached()) return;
-    state.applied = wanted;
-    try {
-      await contents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: wanted });
-    } catch (error) {
-      state.applied = !wanted;
-      console.warn("[browser] 切换页面焦点失败", error instanceof Error ? error.message : error);
-    }
-  }
-
-  /**
    * 离屏页面自己的反馈，面板要跟着变：鼠标指到的地方该显示什么光标，用户右键时的菜单。
    *
    * 右键菜单只为用户弹：Agent 在页面上右键（CDP 按右键）也会触发，那时在用户面前弹出
@@ -779,7 +762,10 @@ export class BrowserRuntimeManager {
    */
   private installPageFeedback(tab: BrowserTab, contents: WebContents): void {
     contents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
-      if (mainFrame && !inPlace) this.inputForwarders.get(contents)?.reset();
+      if (mainFrame && !inPlace) {
+        tab.unresponsive = false;
+        this.inputForwarders.get(contents)?.reset();
+      }
     });
     contents.on("found-in-page", (_event, result) => {
       this.publishPageEvent({ tabId: tab.id, kind: "find", matches: result.matches, active: result.activeMatchOrdinal });
@@ -935,7 +921,7 @@ export class BrowserRuntimeManager {
     for (const tab of this.tabs.values()) {
       this.selects.forget(tab.id);
       this.pageCursors.switched(tab.id);
-      if (tab.focusEmulation?.user) void this.setFocusEmulation(tab, "user", false);
+      if (tab.focusEmulation?.user) void this.power.setFocusEmulation(tab, "user", false);
     }
   }
 
@@ -944,6 +930,7 @@ export class BrowserRuntimeManager {
     this.disposed = true;
     this.elementPicker.cancel();
     this.frames.dispose();
+    this.power.dispose();
     if (!this.window.isDestroyed()) {
       this.window.webContents.off("did-start-navigation", this.handleHostReload);
       this.window.webContents.off("render-process-gone", this.handleHostGone);
@@ -956,15 +943,8 @@ export class BrowserRuntimeManager {
     return [...this.tabs.values()].filter((tab) => tab.scopeId === scopeId);
   }
 
-  /**
-   * Tabs a CDP client is allowed to see. A tab exists internally before its page
-   * has committed, while its target id is still a placeholder; announcing one
-   * would hand a CDP client a `pending-page-` id it can never resolve. Every path
-   * that enumerates or resolves targets for a client must filter through here —
-   * `tabsForScope` stays for the UI, which does show tabs while they load.
-   */
+  /** CDP needs a real target id. A live empty target can be absent from the UI. */
   private cdpTabs(scopeId: string): BrowserTab[] {
-    // 这个会话里的标签页 Agent 都看得到、都能用：用户开的也一样（用户拍板的）。
     return this.tabsForScope(scopeId).filter((tab) => tab.announced);
   }
 
@@ -988,11 +968,13 @@ export class BrowserRuntimeManager {
   }
 
   /** Agent 使用页面时取消结束清理，并更新面板中的「正在操作」标记。 */
-  private noteAgentUse(tab: BrowserTab): void {
-    this.setAgentRunning(tab.scopeId, true);
+  private noteAgentUse(tab: BrowserTab, created = false): void {
+    if (created) this.blanks.ready(tab);
+    else this.blanks.resume(tab.scopeId);
     const now = Date.now();
     const wasActive = now - (tab.agentActiveAt ?? 0) < AGENT_ACTIVE_MS;
     tab.lastUsedAt = tab.agentActiveAt = now;
+    this.power.noteAgentActivity(tab);
     if (!wasActive) this.publish();
     clearTimeout(this.agentIdle.get(tab.id));
     this.agentIdle.set(tab.id, setTimeout(() => {
@@ -1001,49 +983,61 @@ export class BrowserRuntimeManager {
     }, AGENT_ACTIVE_MS + 50));
   }
 
+  /** A hidden or closed page yields selection to a visible neighbor only. */
+  private selectNeighbor(tab: BrowserTab, order: BrowserTab[]): void {
+    if (this.activeTabIds.get(tab.scopeId) !== tab.id) return;
+    const index = order.indexOf(tab);
+    const next = order.slice(index + 1).find(other => !other.pendingReveal)
+      ?? order.slice(0, index).reverse().find(other => !other.pendingReveal);
+    if (next) {
+      this.activeTabIds.set(tab.scopeId, next.id);
+      this.pageCursors.switched(next.id);
+    } else this.activeTabIds.delete(tab.scopeId);
+    if (!this.disposed && this.uiScopeId === tab.scopeId) {
+      this.elementPicker.cancel();
+      this.refreshViewportOverrides();
+    }
+  }
+
   private closeTabRecord(tab: BrowserTab): void {
+    if (this.tabs.get(tab.id) !== tab) return;
+    const order = this.tabsForScope(tab.scopeId);
     tab.phase = "closing";
     clearTimeout(this.agentIdle.get(tab.id));
     this.agentIdle.delete(tab.id);
-    if (!this.tabs.delete(tab.id)) return;
+    this.tabs.delete(tab.id);
+    this.blanks.forget(tab, order);
     this.logTab("info", "tab.closed", tab);
-    if (this.activeTabIds.get(tab.scopeId) === tab.id) {
-      const replacement = this.tabsForScope(tab.scopeId)[0];
-      if (replacement) this.activeTabIds.set(tab.scopeId, replacement.id);
-      else this.activeTabIds.delete(tab.scopeId);
-    }
+    this.selectNeighbor(tab, order);
     // 趁页面还在先告诉 CDP 客户端，它们挂在这个调试器上的转发才摘得干净。
-    this.cdp.announceDestroyed(tab);
+    if (tab.announced) this.cdp.announceDestroyed(tab);
     this.selects.forget(tab.id);
     this.pageCursors.forget(tab.id);
+    this.power.forget(tab.id);
     const guest = tab.guest;
     if (guest && !guest.isDestroyed() && guest.debugger.isAttached()) guest.debugger.detach();
     // 直接销毁窗口：页面的 beforeunload 不能把一张标签页留住。
     if (tab.offscreen && !tab.offscreen.isDestroyed()) tab.offscreen.destroy();
     tab.offscreen = undefined;
     tab.guest = undefined;
-    this.refreshFrames();
-  }
-
-  private agentActive(tab: BrowserTab): boolean {
-    return Date.now() - (tab.agentActiveAt ?? 0) < AGENT_ACTIVE_MS;
   }
 
   private tabSnapshot(tab: BrowserTab): BrowserTabSnapshot {
     const contents = tab.guest;
+    const agentActive = Date.now() - (tab.agentActiveAt ?? 0) < AGENT_ACTIVE_MS;
     // A tab exists in the strip while its guest is still being created.
     if (!contents || contents.isDestroyed()) {
-      return { id: tab.id, title: "新标签页", url: DEFAULT_URL, loading: true, canGoBack: false, canGoForward: false, agent: tab.owner === "agent", agentActive: this.agentActive(tab) };
+      return { id: tab.id, title: "新标签页", url: DEFAULT_URL, loading: true, canGoBack: false, canGoForward: false, agent: tab.owner === "agent", agentActive };
     }
     return {
       id: tab.id,
       title: contents.getTitle() || (contents.getURL() === DEFAULT_URL ? "新标签页" : contents.getURL()) || "新标签页",
       url: contents.getURL() || DEFAULT_URL,
-      loading: contents.isLoading(),
+      loading: tab.documentLoading === true,
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
       agent: tab.owner === "agent",
-      agentActive: this.agentActive(tab),
+      agentActive,
       ...this.dialogs.snapshot(tab.id) ? { dialog: this.dialogs.snapshot(tab.id) } : {},
     };
   }
@@ -1090,27 +1084,32 @@ export class BrowserRuntimeManager {
   private installTabEvents(tab: BrowserTab): void {
     const contents = this.guestOf(tab);
     const update = (): void => {
-      // 不再只在「这张是界面这个 scope 的」时候才发：别的会话那几张现在也画在上面
-      // 那一排里，不发的话它们的标题和地址就永远停在刚创建时的样子，用户看着一排
-      // 「新标签页」，不知道 agent 到底把它们带到哪儿去了。
+      if (this.tabs.get(tab.id) !== tab || contents.isDestroyed()) return;
       this.publish();
       if (tab.announced) this.cdp.announceChanged(tab);
     };
-    contents.on("did-start-loading", update);
+    watchBrowserNavigation(contents, {
+      loading: (value) => {
+        if (Boolean(tab.documentLoading) === value) return;
+        tab.documentLoading = value;
+        this.power.syncTab(tab);
+        update();
+      },
+      changed: update,
+      committed: () => {
+        this.applyZoom(tab);
+        if (committedAgentBlank(tab, contents.getURL())) {
+          this.stageBlank(tab, tab.pendingReveal?.activate ?? this.activeTabIds.get(tab.scopeId) === tab.id);
+        } else if (tab.pendingReveal) this.revealTab(tab);
+      },
+    });
     contents.on("did-stop-loading", () => {
-      update();
-      this.cleanupSettledAgentBlanks(tab.scopeId);
+      delete tab.blankNavigation;
+      this.blanks.ready(tab);
     });
-    contents.on("page-title-updated", update);
-    contents.on("did-navigate", () => {
-      this.applyZoom(tab);
-      update();
-    });
-    contents.on("did-navigate-in-page", update);
     // A login form is only worth filling once the document exists; anything the
     // user has already typed is left alone by the fill itself.
     contents.on("dom-ready", () => fillSavedCredentials(contents, tab.partition));
-    contents.on("render-process-gone", update);
   }
 
   /** 返回的 promise 是给第一次导航用的：身份必须在导航发出之前盖上（见 attachOffscreen）。 */
@@ -1118,6 +1117,7 @@ export class BrowserRuntimeManager {
     const debug = this.guestOf(tab).debugger;
     if (debug.isAttached()) return Promise.resolve();
     debug.attach("1.3");
+    this.power.noteDebuggerAttached(tab);
     return Promise.all([applyGuestUserAgent(debug), installChromeObject(debug)]).then(() => undefined);
   }
 

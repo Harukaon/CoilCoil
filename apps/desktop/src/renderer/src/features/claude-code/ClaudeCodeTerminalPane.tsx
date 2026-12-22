@@ -195,7 +195,12 @@ function NativeTerminal({ sessionId, onResume }: { sessionId: string; onResume()
   </>;
 }
 
-export function ClaudeCodeTerminalPane({ selection, onResume }: { selection: ClaudeCodeSelection; onResume(): void }): React.JSX.Element {
+export function ClaudeCodeTerminalPane({ selection, onResume, headerActions }: {
+  selection: ClaudeCodeSelection;
+  onResume(): void;
+  /** Controls pinned to the right end of the header, e.g. the SSH remote-files toggle. */
+  headerActions?: React.ReactNode;
+}): React.JSX.Element {
   return <section className="shell-surface claude-code-pane" aria-label="Claude Code 会话">
     {selection.error ? <div className="claude-code-empty" role="alert"><p>{selection.error}</p><button type="button" onClick={onResume}>重试</button></div>
       : selection.loading || !selection.session ? <div className="claude-code-empty"><LoaderCircle className="spin" size={20} /><span>正在打开 Claude Code…</span></div>
@@ -205,6 +210,7 @@ export function ClaudeCodeTerminalPane({ selection, onResume }: { selection: Cla
       <Asterisk className="claude-code-brand-icon" size={20} />
       <span className="claude-code-title"><strong>{selection.session?.title ?? "Claude Code"}</strong><small title={selection.ssh?.remoteCwd}>{selection.ssh ? `SSH · ${selection.ssh.hostAlias} · ${selection.ssh.remoteCwd}` : "Claude Code · 原生终端"}</small></span>
       {selection.loading ? <LoaderCircle className="spin" size={16} /> : null}
+      {headerActions}
     </header>
   </section>;
 }

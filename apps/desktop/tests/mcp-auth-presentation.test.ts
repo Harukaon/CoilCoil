@@ -6,7 +6,7 @@ import {
   mcpAuthFlowFailed,
   mcpAuthFlowFromStart,
   mcpAuthFlowStarted,
-  mcpAuthFlowSucceeded,
+  mcpAuthFlowFinished,
   mcpAuthManualFallbackVisible,
   mcpAuthTerminal,
   mcpAuthTitle,
@@ -90,9 +90,19 @@ test("成功后用扩展返回的说明覆盖描述", () => {
     authorizationUrl: "https://auth.example.com/authorize?state=s-1",
     awaitingCallback: true,
   }));
-  const done = mcpAuthFlowSucceeded(waiting, actionResult({ mode: "auth-await", authenticated: true }, "linear 已完成认证并重新连接。"));
+  const done = mcpAuthFlowFinished(waiting, actionResult({ mode: "auth-await", authenticated: true }, "linear 已完成认证并重新连接。"));
   assert.equal(done.phase, "succeeded");
   assert.equal(mcpAuthDescription(done), "linear 已完成认证并重新连接。");
+});
+
+test("换令牌后重连失败，回调和手动粘贴都应报告失败", () => {
+  for (const mode of ["auth-finish", "auth-complete"]) {
+    const done = mcpAuthFlowFinished(mcpAuthFlowStarted("linear"), actionResult({
+      mode, error: "connect_failed", message: "无法连接 linear",
+    }));
+    assert.equal(done.phase, "failed");
+    assert.equal(mcpAuthDescription(done), "无法连接 linear");
+  }
 });
 
 test("关掉状态弹窗不会掐死浏览器里正在进行的登录", () => {

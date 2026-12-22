@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ManagedTerminal } from "./types.ts";
+import type { MonitorSnapshot } from "./monitor.ts";
+import type { TerminalNoticeEvent } from "./notify.ts";
 import { isRunning } from "./output.ts";
 import { signalName } from "./process-cleanup.ts";
 
@@ -92,9 +94,29 @@ export function pruneTerminalOutput(now = Date.now(), retentionMs = TERMINAL_OUT
   return removed;
 }
 
-export function toolResult(details: unknown): {
+export function toolResult(details: unknown, visible: unknown = details): {
   content: Array<{ type: "text"; text: string }>;
   details: unknown;
 } {
-  return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
+  return { content: [{ type: "text", text: JSON.stringify(visible, null, 2) }], details };
+}
+
+/** Keep full UI details, but don't replay a shell script or print a delivered event twice. */
+export function terminalFollowUp(details: Record<string, unknown> & {
+  monitors?: MonitorSnapshot[];
+  events?: TerminalNoticeEvent[];
+}) {
+  const { command: _command, ...visible } = details;
+  const events = details.events;
+  if (events?.length && details.monitors) {
+    visible.monitors = details.monitors.map((monitor) => {
+      const { lastEvent, ...summary } = monitor;
+      // A coalesced notice can contain several changes. Keep the separate last
+      // event if the notice's shorter tail budget omitted part of its output.
+      return lastEvent && events.some((event) => event.monitorId === monitor.id
+        && event.mode === lastEvent.mode && event.at === lastEvent.at && event.output.endsWith(lastEvent.output))
+        ? summary : monitor;
+    });
+  }
+  return toolResult(details, visible);
 }

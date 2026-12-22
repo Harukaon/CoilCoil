@@ -29,7 +29,7 @@ function compaction(overrides: Partial<RuntimeSummaryEvent>): RuntimeSummaryEven
     id: "c1",
     kind: "compaction",
     status: "succeeded",
-    timestamp: 2_000,
+    timestamp: 2_500,
     active: true,
     ...overrides,
   };
@@ -56,31 +56,69 @@ test("压缩在跑的时候，底下那个「正在思考」的转圈让位给�
   assert.equal(hasRunningCompaction(buildConversationTimeline([...messages], [])), false);
 });
 
-test("压缩的横线落在它保留的第一条消息前面", () => {
-  const marks = buildCompactionMarks(messages, [compaction({ firstKeptEntryId: "e-c" })]);
+test("旧快照里的保留点即使指向第一条消息，横线也留在实际压缩时刻", () => {
+  const marks = buildCompactionMarks(messages, [compaction({ firstKeptEntryId: "e-a" })]);
   assert.equal(marks.length, 1);
   assert.ok(marks[0].order > 2 && marks[0].order < 3, "应该夹在第二条和第三条之间");
   assert.equal(marks[0].layer, 2);
 });
 
-test("认不出保留点时退回按时间放，说法也跟着改", () => {
-  // 老会话没有 firstKeptEntryId，横线还是得有个合理的位置——但这时线的位置只代表
-  // 「压缩发生在这一刻」，不代表切分点，所以那句话不能说「这条线以上都折叠了」：
-  // 保留下来的最近几万 token 原文，恰恰就在线的上面。
+test("横线代表压缩发生的时刻，不能说线以上的内容全都折叠了", () => {
   const marks = buildCompactionMarks(messages, [compaction({ timestamp: 2_500 })]);
   assert.ok(marks[0].order > 2 && marks[0].order < 3);
-  assert.equal(marks[0].atCutPoint, false);
   const detail = compactionMarkDetail(marks[0]);
   assert.doesNotMatch(detail, /这条线以上/);
   assert.match(detail, /较早的对话/);
 });
 
-test("落在切分点上时，才说得出「这条线以上」", () => {
-  const marks = buildCompactionMarks(messages, [compaction({ firstKeptEntryId: "e-c" })]);
-  assert.equal(marks[0].atCutPoint, true);
-  const detail = compactionMarkDetail(marks[0]);
-  assert.match(detail, /这条线以上/);
-  assert.match(detail, /线以下的原文照常/, "线下面那一段是原样发给模型的，得说清楚");
+function tool(order: number, startedAt: number): ToolRun {
+  return { id: `t${order}`, order, name: "read", label: "查看文件", args: {}, output: "", status: "succeeded", startedAt };
+}
+
+test("连续工具按每次压缩切开，同段工具照常合并，后续调用只追加到最后一段", () => {
+  const calls = [tool(2, 2_000), tool(3, 2_100), tool(4, 3_000), tool(5, 4_000), tool(6, 4_100)];
+  const summaryEvents = [
+    compaction({ id: "c1", timestamp: 2_500 }),
+    compaction({ id: "c2", timestamp: 3_500 }),
+  ];
+  const project = (count: number) => buildConversationTimeline([messages[0]], calls.slice(0, count), [], undefined, { summaryEvents })
+    .map((turn) => turn.kind === "agent"
+      ? turn.items.map((item) => item.kind === "tools" ? item.tools.map((run) => run.id) : item.kind)
+      : turn.kind === "compaction" ? turn.marks.map((mark) => mark.id) : turn.kind);
+  assert.deepEqual(project(3), ["user", [["t2", "t3"]], ["c1"], [["t4"]], ["c2"]]);
+  assert.deepEqual(project(5), ["user", [["t2", "t3"]], ["c1"], [["t4"]], ["c2"], [["t5", "t6"]]]);
+});
+
+test("一层清理也会切开连续工具，下一段延续同一轮", () => {
+  const timeline = buildConversationTimeline([messages[0]], [tool(2, 2_000), tool(3, 3_000)], [], undefined, {
+    summaryEvents: [],
+    contextClearings: [{ at: 2_500, clearedResults: 3, freedTokens: 12_000 }],
+  });
+  assert.deepEqual(timeline.map((turn) => turn.kind), ["user", "agent", "compaction", "agent"]);
+  assert.ok(timeline[3].kind === "agent" && timeline[3].continuation);
+});
+
+test("同毫秒的并行工具、压缩和下一次调用在实时、完成和重开后的位置一致", () => {
+  const before = [tool(2, 2_000), tool(3, 2_000)];
+  const live = buildConversationTimeline([messages[0]], before, [], undefined, {
+    summaryEvents: [compaction({ status: "running", timestamp: 2_000 })],
+  });
+  assert.deepEqual(live.map((turn) => turn.kind), ["user", "agent", "compaction"]);
+  const persisted = compaction({ firstKeptEntryId: "e-a", previousEntryId: "assistant-call", timestamp: 2_000 });
+  const tools = before.map((call) => ({ ...call, entryId: "assistant-call" }));
+  for (const nextTool of [tool(4, 2_000), { ...tool(4, 1_500), entryId: "next-call" }]) {
+    const timeline = buildConversationTimeline([messages[0]], [...tools, nextTool], [], undefined, { summaryEvents: [persisted] });
+    assert.deepEqual(timeline.map((turn) => turn.kind), ["user", "agent", "compaction", "agent"]);
+    assert.equal(timeline[2].order, live[2].order);
+    assert.equal(timeline[3].order, nextTool.order);
+  }
+});
+
+test("助手文本也是稳定的事件锚点，找不到旧锚点时按时间定位", () => {
+  const [anchored] = buildCompactionMarks(messages, [compaction({ previousEntryId: "e-b", timestamp: 9_000 })]);
+  const [fallback] = buildCompactionMarks(messages, [compaction({ previousEntryId: "missing", timestamp: 2_500 })]);
+  assert.equal(anchored.order, 2.5);
+  assert.equal(fallback.order, 2.5);
 });
 
 test("别的分支上的压缩不画进这条对话", () => {
@@ -247,4 +285,36 @@ test("没有压缩过的对话，时间线跟原来一模一样", () => {
   const withMarks = buildConversationTimeline([...messages], [], [], undefined, { summaryEvents: [] });
   const without = buildConversationTimeline([...messages], []);
   assert.deepEqual(withMarks.map((item) => [item.kind, item.order]), without.map((item) => [item.kind, item.order]));
+});
+
+test("清理稿显示连续次数和估算，不把整理稿当模型摘要预览", () => {
+  const [mark] = buildCompactionMarks(messages, [compaction({
+    layer: 1, consecutiveCleanups: 2, maxConsecutiveCleanups: 3,
+    tokensBefore: 180_000, estimatedTokensAfter: 61_000, summary: "整理稿正文",
+  })]);
+  assert.equal(mark.layer, 1);
+  assert.equal(compactionMarkLabel(mark), "已清理工具输出 · 连续 2/3 次");
+  assert.match(compactionMarkDetail(mark), /180,000.*61,000/);
+  assert.match(compactionMarkDetail(mark), /没有调用模型/);
+  assert.equal(compactionSummaryPreview(mark.summary), undefined);
+});
+
+test("同一位置仅合并相邻旧版工具清理批次，保留独立清理稿和摘要", () => {
+  const marks = buildCompactionMarks(messages, [
+    compaction({ id: "old", summary: "<!-- coilcoil:cleaned-transcript -->\n长稿" }),
+    compaction({ id: "new", layer: 1, consecutiveCleanups: 1 }),
+    compaction({ id: "model", layer: 2, summary: "摘要" }),
+  ], [
+    { at: 2_100, clearedResults: 4, freedTokens: 100 },
+    { at: 2_200, clearedResults: 2, freedTokens: 200 },
+  ]);
+  assert.deepEqual(marks.map((mark) => mark.id), ["clearing:2100", "old", "new", "model"]);
+  assert.deepEqual(marks.map((mark) => mark.layer), [1, 1, 1, 2]);
+  assert.equal(marks[0].passes, 2);
+  assert.equal(marks[0].freedTokens, 300);
+  assert.equal(compactionMarkLabel(marks[0]), "已清理 6 条工具记录");
+  assert.equal(compactionMarkLabel(marks[1]), "已清理工具输出");
+  assert.equal(marks[1].summary, undefined);
+  assert.equal(compactionMarkLabel(marks[2]), "已清理工具输出 · 连续 1 次");
+  assert.equal(marks[3].summary, "摘要");
 });

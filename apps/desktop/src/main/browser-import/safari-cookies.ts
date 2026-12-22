@@ -13,7 +13,7 @@ import type { CookieHarvest, ImportedCookie } from "./cookie-record";
  */
 export class SafariAccessDeniedError extends Error {
   constructor() {
-    super("macOS 不允许读取 Safari 的 Cookie 文件，请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中勾选 CoilCoil 后重试。");
+    super("macOS 不允许读取 Safari 的 Cookie 文件，请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中勾选 Spark Agent 后重试。");
     this.name = "SafariAccessDeniedError";
   }
 }

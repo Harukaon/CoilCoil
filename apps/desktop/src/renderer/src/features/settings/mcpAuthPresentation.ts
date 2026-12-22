@@ -96,7 +96,9 @@ export function mcpAuthFlowFailed(state: McpAuthFlowState, error: unknown): McpA
   return { ...state, phase: "failed", message };
 }
 
-export function mcpAuthFlowSucceeded(state: McpAuthFlowState, result: McpActionResult): McpAuthFlowState {
+export function mcpAuthFlowFinished(state: McpAuthFlowState, result: McpActionResult): McpAuthFlowState {
+  const error = detailString(result, "error");
+  if (error) return mcpAuthFlowFailed(state, detailString(result, "message") || result.text || error);
   return { ...state, phase: "succeeded", message: result.text || `${state.server} 已完成认证。` };
 }
 
@@ -112,7 +114,7 @@ export function mcpAuthDescription(state: McpAuthFlowState): string {
   if (state.phase === "completing") return "浏览器已经回来了。正在用授权码换取访问令牌，然后重新连接这台服务器并读取它的工具。";
   if (state.phase === "waiting") {
     return state.awaitingCallback
-      ? "已经打开浏览器。请在浏览器里登录并同意授权，完成后回到这里——CoilCoil 会自动收到回调并完成认证。"
+      ? "已经打开浏览器。请在浏览器里登录并同意授权，完成后回到这里——Spark Agent 会自动收到回调并完成认证。"
       : "已经打开浏览器。这个服务器无法自动回调，请在登录后把浏览器地址栏里的完整回调地址粘贴到下面。";
   }
   if (state.phase === "succeeded") return `${state.server} 已完成认证。`;

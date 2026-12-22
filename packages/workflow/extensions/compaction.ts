@@ -4,7 +4,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import {
   convertToLlm,
   getAgentDir,
-  sessionEntryToContextMessages,
+  buildSessionProjection,
   type ExtensionAPI,
   type ExtensionContext,
   type SessionBeforeCompactEvent,
@@ -14,8 +14,10 @@ import { createStreamRequest } from "./compaction/request.ts";
 import { summarize } from "./compaction/summarize.ts";
 import { summaryPrefix } from "./compaction/prefix.ts";
 import { nativeSummaryModel } from "./compaction/model.ts";
+import { cleanupEstimateFactor, consecutiveCleanups, DEFAULT_MAX_CONSECUTIVE_CLEANUPS, validCleanupLimit } from "./compaction/policy.ts";
 import { CACHED_SESSION_REQUEST, type CachedSessionRequest } from "./anthropic-cache-policy.ts";
 import { requestCacheController } from "#cache/controller";
+import { requestAuditProjection } from "./audit-policy.ts";
 import {
   cleanedBody,
   composeCleaned,
@@ -31,12 +33,10 @@ import {
  * CoilCoil 自己的上下文压缩。
  *
  * Pi 管「什么时候压、最近保留多少（2 万 token，Pi 的 keepRecentTokens）、压完写进会话」，
- * 这里只管「保留区之外的那段历史变成什么」。两层，能停在第 1 层就不走第 2 层，目标是
- * **压缩次数尽量少**：
+ * 这里只管保留区之外的历史。轻量清理会重写历史前缀，连续次数受限，避免重复建立越来越大的缓存。
  *
  * 第 1 层（不调模型，一次就好）：删掉思考过程，工具输出只留一行痕迹，用户和助手的原话
- *   一字不动。估算压完的上下文 ≤ 窗口的 35% 才采用——压完留不出足够空间，没多久又得压，
- *   不如直接走第 2 层。
+ *   一字不动。用同一模型上次清理后的真实输入校准估算，超过空间预算或连续次数就走第 2 层。
  * 第 2 层（调模型）：删掉思考过程，工具调用和结果都留，让模型写一份交接摘要。装不下一次
  *   请求就分块同时写、再合并（见 compaction/summarize.ts）。失败就明确取消，不落一个半截的
  *   结果，也不让 Pi 拿原始历史再压一遍（超大会话那条路必然 400）。
@@ -62,6 +62,9 @@ export interface CompactionDetails {
     version: 1;
     layer: 1 | 2;
     estimatedAfter: number;
+    rawEstimate?: number;
+    consecutiveCleanups: number;
+    maxConsecutiveCleanups: number;
     targetTokens: number;
     contextWindow: number;
     chunks?: number;
@@ -75,12 +78,13 @@ export interface CompactionDetails {
 
 /** 保留区（Pi 切点之后）原样发给模型的量。 */
 export function keptTokens(branch: readonly Entry[], firstKeptEntryId: string): number {
-  const index = branch.findIndex((entry) => entry.id === firstKeptEntryId);
+  const { entries } = buildSessionProjection([...branch]);
+  const index = entries.findIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
   if (index < 0) return 0;
   let total = 0;
-  for (const entry of branch.slice(index)) {
-    if (entry.type === "compaction") continue;
-    for (const message of sessionEntryToContextMessages(entry)) total += estimateMessageTokens(message);
+  for (const entry of entries.slice(index)) {
+    if (entry.sourceEntry.type === "compaction") continue;
+    for (const message of entry.messages) if (message.role !== "system") total += estimateMessageTokens(message);
   }
   return total;
 }
@@ -100,6 +104,7 @@ export function mergedFileOps(
 
 export interface Layer1Plan {
   text: string;
+  rawEstimate: number;
   estimatedAfter: number;
   targetTokens: number;
   accept: boolean;
@@ -118,6 +123,9 @@ export function planLayer1(options: {
   overheadTokens: number;
   contextWindow: number;
   reserveTokens?: number;
+  estimateFactor?: number;
+  consecutiveCleanups?: number;
+  maxConsecutiveCleanups?: number;
 }): Layer1Plan {
   const previousBody = options.previousSummary ? cleanedBody(options.previousSummary) : undefined;
   const text = composeCleaned({
@@ -126,27 +134,32 @@ export function planLayer1(options: {
     cleaned: renderCleaned(options.messages),
     files: options.files,
   });
-  const estimatedAfter = options.overheadTokens + options.keptTokens + estimateTextTokens(text) + SUMMARY_WRAPPER_TOKENS;
-  const targetTokens = Math.min(Math.floor(options.contextWindow * LAYER1_TARGET_RATIO), options.contextWindow - (options.reserveTokens ?? 0) - 1);
-  return { text, estimatedAfter, targetTokens, accept: estimatedAfter <= targetTokens };
+  const rawEstimate = options.overheadTokens + options.keptTokens + estimateTextTokens(text) + SUMMARY_WRAPPER_TOKENS;
+  const estimatedAfter = Math.ceil(rawEstimate * (options.estimateFactor ?? 1));
+  const threshold = options.contextWindow - (options.reserveTokens ?? 0);
+  const targetTokens = Math.floor(Math.min(options.contextWindow * LAYER1_TARGET_RATIO, threshold / 2));
+  const underLimit = (options.consecutiveCleanups ?? 0) < (options.maxConsecutiveCleanups ?? DEFAULT_MAX_CONSECUTIVE_CLEANUPS);
+  return { text, rawEstimate, estimatedAfter, targetTokens, accept: underLimit && estimatedAfter <= targetTokens };
 }
 
 /** 总结模型：用户在设置里指定了就用它，否则用会话当前的模型。 */
-function summarizationModel(ctx: ExtensionContext): Model<Api> | undefined {
+function summarySettings(ctx: ExtensionContext): { summaryModel: Model<Api>; maxConsecutiveCleanups: number } {
+  let maxConsecutiveCleanups = DEFAULT_MAX_CONSECUTIVE_CLEANUPS;
   try {
     const path = join(getAgentDir(), "summarization-model.json");
     if (existsSync(path)) {
-      const reference = (JSON.parse(readFileSync(path, "utf8")) as { model?: unknown }).model;
+      const { model: reference, maxConsecutiveCleanups: limit } = JSON.parse(readFileSync(path, "utf8"));
+      if (validCleanupLimit(limit)) maxConsecutiveCleanups = limit;
       if (typeof reference === "string" && reference.includes("/")) {
         const at = reference.indexOf("/");
         const found = ctx.modelRegistry.find(reference.slice(0, at), reference.slice(at + 1));
-        if (found) return found as Model<Api>;
+        if (found) return { summaryModel: found as Model<Api>, maxConsecutiveCleanups };
       }
     }
   } catch {
     // 配置读不到就用会话模型。
   }
-  return ctx.model as Model<Api> | undefined;
+  return { summaryModel: ctx.model as Model<Api>, maxConsecutiveCleanups };
 }
 
 export default function compactionExtension(pi: ExtensionAPI): void {
@@ -191,7 +204,9 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     const model = ctx.model as Model<Api> | undefined;
     if (!model || !(model.contextWindow > 0)) return undefined;
     const contextWindow = model.contextWindow;
-    const summaryModel = summarizationModel(ctx) ?? model;
+    const { summaryModel, maxConsecutiveCleanups } = summarySettings(ctx);
+    const priorCleanups = consecutiveCleanups(event.branchEntries);
+    const estimateFactor = cleanupEstimateFactor(event.branchEntries, model);
     const failureKey = JSON.stringify([
       ctx.sessionManager.getSessionFile?.(), preparation.firstKeptEntryId,
       model.provider, model.id, contextWindow, preparation.settings.reserveTokens,
@@ -204,7 +219,8 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     const kept = keptTokens(event.branchEntries, preparation.firstKeptEntryId);
     const overhead = overheadTokens(ctx);
     const details = (layer: 1 | 2, estimatedAfter: number, targetTokens: number, extra: Partial<CompactionDetails["coilcoil"]> = {}): CompactionDetails => ({
-      coilcoil: { version: 1, layer, estimatedAfter, targetTokens, contextWindow, ms: Date.now() - startedAt, ...extra },
+      coilcoil: { version: 1, layer, estimatedAfter, targetTokens, contextWindow, ms: Date.now() - startedAt,
+        consecutiveCleanups: layer === 1 ? priorCleanups + 1 : 0, maxConsecutiveCleanups, ...extra },
       readFiles: [...fileOps.read].slice(-200),
       modifiedFiles: [...new Set([...fileOps.edited, ...fileOps.written])].slice(-200),
     });
@@ -219,7 +235,7 @@ export default function compactionExtension(pi: ExtensionAPI): void {
 
     // 第 1 层。用户手动 /compact 时写了额外要求，那是要模型写的摘要，直接走第 2 层。
     const layer1 = planLayer1({ messages, previousSummary: preparation.previousSummary, files, keptTokens: kept, overheadTokens: overhead, contextWindow,
-      reserveTokens: preparation.settings.reserveTokens });
+      reserveTokens: preparation.settings.reserveTokens, estimateFactor, consecutiveCleanups: priorCleanups, maxConsecutiveCleanups });
     report(ctx, {
       phase: "layer1_planned",
       reason: event.reason,
@@ -227,6 +243,9 @@ export default function compactionExtension(pi: ExtensionAPI): void {
       messages: messages.length,
       keptTokens: kept,
       overheadTokens: overhead,
+      priorCleanups, maxConsecutiveCleanups, estimateFactor, rawEstimate: layer1.rawEstimate,
+      decision: event.customInstructions ? "instructions" : priorCleanups >= maxConsecutiveCleanups ? "cleanup_limit"
+        : layer1.accept ? "cleanup" : "size",
       estimatedAfter: layer1.estimatedAfter,
       targetTokens: layer1.targetTokens,
       accept: layer1.accept && !event.customInstructions,
@@ -241,7 +260,7 @@ export default function compactionExtension(pi: ExtensionAPI): void {
           firstKeptEntryId: preparation.firstKeptEntryId,
           tokensBefore: preparation.tokensBefore,
           estimatedTokensAfter: layer1.estimatedAfter,
-          details: details(1, layer1.estimatedAfter, layer1.targetTokens),
+          details: details(1, layer1.estimatedAfter, layer1.targetTokens, { rawEstimate: layer1.rawEstimate }),
         },
       };
     }
@@ -278,7 +297,8 @@ export default function compactionExtension(pi: ExtensionAPI): void {
         contextWindow: summaryModel.contextWindow > 0 ? summaryModel.contextWindow : contextWindow,
         modelMaxTokens: summaryModel.maxTokens,
         request: createStreamRequest(requestOptions),
-        prefixRequest: prefix ? createStreamRequest({ ...requestOptions, prefix }) : undefined,
+        prefixRequest: prefix ? createStreamRequest({ ...requestOptions, prefix,
+          projectPrefix: requestAuditProjection(pi.events) }) : undefined,
         onProgress,
         signal: event.signal,
       });

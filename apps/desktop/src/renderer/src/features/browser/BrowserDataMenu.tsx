@@ -14,7 +14,7 @@ function profileKey(profile: ImportableProfile): string {
 /** 列表里那一行放不下的完整说明。 */
 function profileHint(profile: ImportableProfile): string | undefined {
   if (profile.fix !== "full-disk-access") return undefined;
-  return `macOS 不允许 CoilCoil 读取 ${profile.browserName} 的数据。点这一行去「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里允许 CoilCoil，然后重开 CoilCoil 再来导入。`;
+  return `macOS 不允许 Spark Agent 读取 ${profile.browserName} 的数据。点这一行去「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里允许 Spark Agent，然后重开 Spark Agent 再来导入。`;
 }
 
 function describeProfile(profile: ImportableProfile): string {
@@ -218,7 +218,7 @@ export function BrowserDataMenu(): React.JSX.Element | null {
       <ConfirmDialog
         open={Boolean(pendingImport)}
         title={`从 ${pendingImport?.browserName ?? "浏览器"} 导入登录状态？`}
-        description={`请先完全退出 ${pendingImport?.browserName ?? "浏览器"}（包括后台进程）。Windows 会请求一次管理员批准，用于读取加密的 Cookie${withPasswords ? "和已保存的密码" : ""}；原浏览器不受影响。当前构建未签名，系统可能显示「未知发布者」；只在信任当前 CoilCoil 安装包时同意。`}
+        description={`请先完全退出 ${pendingImport?.browserName ?? "浏览器"}（包括后台进程）。Windows 会请求一次管理员批准，用于读取加密的 Cookie${withPasswords ? "和已保存的密码" : ""}；原浏览器不受影响。当前构建未签名，系统可能显示「未知发布者」；只在信任当前 Spark Agent 安装包时同意。`}
         actions={[
           { label: "取消", onClick: () => setPendingImport(undefined) },
           { label: "同意并导入", onClick: () => {

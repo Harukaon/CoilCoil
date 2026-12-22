@@ -37,6 +37,7 @@ export interface ModelCatalogMeta {
 }
 
 export interface CatalogIndexEntry {
+  modelId?: string;
   contextWindow?: number;
   maxTokens?: number;
   input?: Array<"text" | "image">;
@@ -44,6 +45,13 @@ export interface CatalogIndexEntry {
   thinkingLevels?: ThinkingLevel[];
   name?: string;
   source: CatalogSourceLabel;
+}
+
+/** Repair names previously imported from Kilo's namespaced catalog for these bare IDs. */
+export function normalizeModelDisplayName(id: string, name: string | undefined): string | undefined {
+  if (id === "gpt-6.2-sol" && name === "OpenAI: GPT-6.2 Sol (new)") return "GPT-6.2 Sol";
+  if (id === "gpt-6.2-astra" && name === "OpenAI: GPT-6.2 Astra ($$$$)") return "GPT-6.2 Astra";
+  return name;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -135,7 +143,9 @@ export function indexModelsDev(payload: unknown, index: Map<string, CatalogIndex
       const modalities = isRecord(model.modalities) ? model.modalities : {};
       const inputMods = Array.isArray(modalities.input) ? modalities.input.filter((item): item is string => typeof item === "string") : [];
       const hasImage = Boolean(model.attachment) || inputMods.includes("image");
+      const id = typeof model.id === "string" && model.id.trim() ? model.id : modelId;
       const entry: CatalogIndexEntry = {
+        modelId: id,
         source: "models.dev",
         name: typeof model.name === "string" ? model.name : undefined,
         contextWindow: positiveInt(limit.context),
@@ -144,7 +154,6 @@ export function indexModelsDev(payload: unknown, index: Map<string, CatalogIndex
         thinkingLevels: thinkingLevelsFromReasoningOptions(model.reasoning_options),
         input: hasImage ? ["text", "image"] : inputMods.includes("text") ? ["text"] : undefined,
       };
-      const id = typeof model.id === "string" && model.id.trim() ? model.id : modelId;
       addEntry(index, [...candidateKeys(id), ...candidateKeys(modelId)], entry);
     }
   }
@@ -163,6 +172,7 @@ export function indexOpenRouterRows(rows: unknown[], index: Map<string, CatalogI
       : [];
     const topProvider = isRecord(row.top_provider) ? row.top_provider : {};
     const entry: CatalogIndexEntry = {
+      modelId: row.id,
       source: "OpenRouter",
       name: typeof row.name === "string" ? row.name : undefined,
       contextWindow: positiveInt(row.context_length),
@@ -204,12 +214,17 @@ export function buildCatalogIndexFromSources(
   return index;
 }
 
-export function mergeCatalogEntries(entries: CatalogIndexEntry[]): ModelCatalogMeta {
+export function mergeCatalogEntries(entries: CatalogIndexEntry[], modelId?: string): ModelCatalogMeta {
   const modelsDev = entries.filter((item) => item.source === "models.dev");
   const openRouter = entries.filter((item) => item.source === "OpenRouter");
   const liteLlm = entries.filter((item) => item.source === "LiteLLM");
   const ordered = [...modelsDev, ...openRouter, ...liteLlm];
   const meta: ModelCatalogMeta = { sources: [] };
+  if (modelId) {
+    const normalizedId = modelId.trim().toLowerCase();
+    const exact = ordered.find((entry) => entry.name && entry.modelId?.trim().toLowerCase() === normalizedId);
+    if (exact?.name) meta.name = exact.name;
+  }
   const seenSources = new Set<CatalogSourceLabel>();
   for (const entry of ordered) {
     if (!seenSources.has(entry.source)) {
@@ -252,7 +267,7 @@ export function lookupModelMetaInIndex(index: Map<string, CatalogIndexEntry[]>, 
       }
     }
   }
-  return mergeCatalogEntries(matched);
+  return mergeCatalogEntries(matched, modelId);
 }
 
 export function catalogSourceLabel(meta: ModelCatalogMeta): string {

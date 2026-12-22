@@ -34,3 +34,12 @@ test("主输入框和历史编辑态共用Tiptap编辑器", () => {
   assert.match(timeline, /isPromptSendKey\(event\)/);
   assert.match(tiptap, /return event\.defaultPrevented;/);
 });
+
+test("模型运行时仍可点开历史消息编辑框，但只禁用回溯重发", () => {
+  const composer = readFileSync(resolve(rendererRoot, "features/composer/ConversationComposer.tsx"), "utf8");
+  const timeline = readFileSync(resolve(rendererRoot, "features/conversation/ConversationTimeline.tsx"), "utf8");
+  assert.match(timeline, /const canRewind = !disabled && Boolean\(message\.entryId\);/);
+  assert.match(timeline, /submitDisabled=\{!canRewind\}/);
+  assert.doesNotMatch(timeline, /user-bubble-button[\s\S]*?disabled=\{disabled \|\| !message\.entryId\}/);
+  assert.match(composer, /Boolean\(submitDisabled\)/);
+});

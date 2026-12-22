@@ -48,7 +48,7 @@ function keychainFailure(browserName: string, code: number | undefined): Keychai
   if (code === INTERACTION_NOT_ALLOWED) {
     return new KeychainDeniedError(
       `系统不允许弹出钥匙串授权窗口，所以读不到「${browserName}」的密码。`
-      + "这通常是因为 CoilCoil 不是从桌面启动的（例如从远程终端启动）；请从访达或程序坞正常打开 CoilCoil 后重试。",
+      + "这通常是因为 Spark Agent 不是从桌面启动的（例如从远程终端启动）；请从访达或程序坞正常打开 Spark Agent 后重试。",
     );
   }
   return new KeychainDeniedError(`无法读取「${browserName}」的钥匙串密码，导入已取消。`);

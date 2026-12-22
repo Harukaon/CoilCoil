@@ -14,18 +14,22 @@
  * panel can show them verbatim. The server's own words are kept rather than
  * summarised: "Invalid API key" is worth ten of "failed to connect".
  */
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { isDeepStrictEqual } from "node:util";
+import { pathToFileURL } from "node:url";
+import { McpHttpError } from "@earendil-works/pi-mcp";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
-import type { McpServerConfiguration } from "@coilcoil/runtime-protocol";
-import { launchFor, type EnvironmentSource } from "./definition.js";
+import { MCP_STATELESS_PROTOCOL, type McpServerConfiguration } from "@coilcoil/runtime-protocol";
+import { launchFor, type EnvironmentSource, type HttpLaunch } from "./definition.js";
 import type { McpCredentialStore } from "./credential-store.js";
 import type { McpDiagnosticLogger } from "./diagnostic.js";
 import { McpOAuthProvider } from "./oauth-provider.js";
+import { ToolCatalogClient } from "./tool-catalog-client.js";
+import { rejectedInitialize, StatelessCatalogClient } from "./stateless-catalog-client.js";
 import { SseReconnectBackoff, waitUnlessAborted } from "./retry-policy.js";
 
 /**
@@ -64,12 +68,19 @@ export interface McpConnectionOptions {
   openAuthorization: (url: URL) => void | Promise<void>;
   /** Optional sink for redacted authentication diagnostics. */
   diagnostic?: McpDiagnosticLogger;
+  onToolsChanged?: (tools: readonly McpToolSummary[]) => void;
   environment?: EnvironmentSource;
   clientName?: string;
   clientVersion?: string;
+  workspace?: () => string | undefined;
 }
 
+type CatalogClient = ToolCatalogClient | StatelessCatalogClient;
+
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const TOOL_POLL_INTERVAL_MS = 60_000;
+const TOOL_NOTIFICATION_FALLBACK_MS = 5 * TOOL_POLL_INTERVAL_MS;
+const TOOL_POLL_MAX_DELAY_MS = 10 * TOOL_POLL_INTERVAL_MS;
 /** Enough of a failing server's stderr to name the problem, not enough to fill the panel. */
 const STDERR_TAIL_LIMIT = 600;
 
@@ -130,6 +141,7 @@ function safeOAuthBody(text: string): Record<string, unknown> {
  */
 function httpStatusOf(error: unknown, depth = 0): number | undefined {
   if (!(error instanceof Error) || depth > 4) return undefined;
+  if (error instanceof McpHttpError) return error.status;
   const code = (error as { code?: unknown }).code;
   if (typeof code === "number" && code >= 100 && code <= 599) return code;
   return httpStatusOf((error as { cause?: unknown }).cause, depth + 1);
@@ -162,24 +174,8 @@ function isRequestTimeout(error: unknown): boolean {
   return error instanceof Error && /request timed out|maximum total timeout exceeded/i.test(error.message);
 }
 
-async function collectPages<T>(list: (cursor: string | undefined) => Promise<{ items: T[]; nextCursor?: string }>): Promise<T[]> {
-  const items: T[] = [];
-  const seen = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const page = await list(cursor);
-    items.push(...page.items);
-    cursor = page.nextCursor;
-    if (cursor !== undefined) {
-      if (seen.has(cursor)) throw new Error("MCP 服务器返回了重复的分页游标。");
-      seen.add(cursor);
-    }
-  } while (cursor !== undefined);
-  return items;
-}
-
 export class McpConnection {
-  private client?: Client;
+  private client?: CatalogClient;
   private transport?: Transport;
   private state: McpConnectionStatus = "not connected";
   private lastFailure?: string;
@@ -196,11 +192,14 @@ export class McpConnection {
   private lastFailureHttpStatus?: number;
   private discoveredTools: McpToolSummary[] = [];
   private discoveredResources: McpResourceSummary[] = [];
+  private toolPoll?: ReturnType<typeof setInterval>;
   private oauth?: McpOAuthProvider;
   /** The last thing a stdio server wrote to stderr, for the failure message. */
   private stderrTail = "";
   /** One connect at a time; a second press must join the first, not race it. */
   private inFlight?: Promise<McpConnectionStatus>;
+  /** A failed manual check must not interrupt an already dispatched tool. */
+  private activeCalls = 0;
   /** Closing invalidates any handshake or discovery still awaiting a response. */
   private generation = 0;
   /** Kept across reconnects: a server whose stream keeps dying keeps its wait. */
@@ -316,15 +315,23 @@ export class McpConnection {
         stderr: "pipe",
       });
       this.stderrTail = "";
-      transport.stderr?.on("data", (chunk: Buffer | string) => {
-        const text = String(chunk);
-        if (this.options.definition.debug) process.stderr.write(text);
-        // Only the tail is kept: a chatty server must not be able to grow this
-        // without bound, and the last thing it said is the useful part.
-        this.stderrTail = `${this.stderrTail}${text}`.slice(-STDERR_TAIL_LIMIT);
-      });
+      transport.stderr?.on("data", (chunk: Buffer | string) => this.readStderr(String(chunk)));
       return transport;
     }
+    this.configureOAuth(launch);
+    return new StreamableHTTPClientTransport(new URL(launch.url), {
+      authProvider: this.oauth,
+      requestInit: { headers: launch.headers },
+      fetch: this.diagnosticFetch(launch.url, this.oauth),
+    });
+  }
+
+  private readStderr(text: string): void {
+    if (this.options.definition.debug) process.stderr.write(text);
+    this.stderrTail = `${this.stderrTail}${text}`.slice(-STDERR_TAIL_LIMIT);
+  }
+
+  private configureOAuth(launch: HttpLaunch): void {
     const redirectUrl = this.options.redirectUrl;
     this.oauth = launch.oauth
       ? new McpOAuthProvider({
@@ -336,11 +343,60 @@ export class McpConnection {
         diagnostic: (level, event, data) => this.diagnostic(level, event, data),
       })
       : undefined;
-    return new StreamableHTTPClientTransport(new URL(launch.url), {
-      authProvider: this.oauth,
-      requestInit: { headers: launch.headers },
-      fetch: this.diagnosticFetch(launch.url, this.oauth),
+  }
+
+  get protocol() {
+    return this.state === "connected" && this.client instanceof StatelessCatalogClient ? MCP_STATELESS_PROTOCOL : undefined;
+  }
+
+  private async connectClient(generation: number): Promise<{ client: CatalogClient; startToolRefresh: () => void } | undefined> {
+    const name = this.options.clientName ?? "CoilCoil";
+    const version = this.options.clientVersion ?? "0.1.0";
+    const timeout = `连接 ${this.name} 超时（${Math.round(this.timeoutMs / 1000)} 秒）。`;
+    let legacyRejection: unknown;
+    if (this.options.definition.protocol !== MCP_STATELESS_PROTOCOL) {
+      const client = new ToolCatalogClient({ name, version });
+      const transport = this.buildTransport();
+      this.client = client;
+      this.transport = transport;
+      this.watchForClose(client);
+      const startToolRefresh = this.watchToolChanges(client);
+      try {
+        const initialize = () => client.connect(transport);
+        await this.withTimeout(this.oauth ? this.oauth.withAuthContext(initialize) : initialize(), timeout);
+        return { client, startToolRefresh };
+      } catch (error) {
+        if (generation !== this.generation) return undefined;
+        if (!rejectedInitialize(error)) throw error;
+        legacyRejection = error;
+        await this.dispose();
+        if (generation !== this.generation) return undefined;
+        this.state = "connecting";
+      }
+    }
+
+    const launch = launchFor(this.options.definition, this.options.environment ?? process.env);
+    if (launch.kind === "http") this.configureOAuth(launch);
+    this.stderrTail = "";
+    const client = new StatelessCatalogClient({
+      name, version, launch, timeout: this.timeoutMs, oauth: this.oauth,
+      fetch: launch.kind === "http" ? this.diagnosticFetch(launch.url, this.oauth) : fetch,
+      roots: () => {
+        const cwd = this.options.workspace?.() ?? (launch.kind === "stdio" ? launch.cwd : undefined);
+        return cwd ? [{ uri: pathToFileURL(cwd).href }] : [];
+      },
+      onStderr: (text) => this.readStderr(text),
     });
+    this.client = client;
+    this.watchForClose(client);
+    const startToolRefresh = this.watchToolChanges(client);
+    try {
+      await this.withTimeout(client.connect(), timeout);
+    } catch (error) {
+      if (legacyRejection && !(error instanceof UnauthorizedError)) throw legacyRejection;
+      throw error;
+    }
+    return { client, startToolRefresh };
   }
 
   /**
@@ -352,12 +408,52 @@ export class McpConnection {
    */
   async connect(): Promise<McpConnectionStatus> {
     if (this.inFlight) return this.inFlight;
-    if (this.state === "connected") return this.state;
-    const pending = this.runConnect(++this.generation).finally(() => {
+    if (this.state === "connected" || this.activeCalls > 0) return this.state;
+    return this.trackAttempt(this.runConnect(++this.generation));
+  }
+
+  /** Explicit checks verify a live transport. Ordinary use stays on connect(). */
+  async check(): Promise<McpConnectionStatus> {
+    if (this.inFlight) return this.inFlight;
+    if (this.state !== "connected" || !this.client) return this.connect();
+    return this.trackAttempt(this.runCheck(this.client, this.generation));
+  }
+
+  private trackAttempt(work: Promise<McpConnectionStatus>): Promise<McpConnectionStatus> {
+    const pending = work.finally(() => {
       if (this.inFlight === pending) this.inFlight = undefined;
     });
     this.inFlight = pending;
     return pending;
+  }
+
+  private async runCheck(client: CatalogClient, generation: number): Promise<McpConnectionStatus> {
+    const startedAt = Date.now();
+    const probe = () => client.checkHealth(this.timeoutMs);
+    try {
+      if (this.oauth) await this.oauth.withAuthContext(probe);
+      else await probe();
+      if (this.generation !== generation) return this.state;
+      if (this.client !== client) return this.runConnect(++this.generation);
+      return this.state;
+    } catch (error) {
+      if (this.generation !== generation) return this.state;
+      // Streamable HTTP uses 404 for an expired session ID. Only a new
+      // initialize can repair it. Never retry an actual tool request here.
+      const stale = this.client !== client || isDisconnected(error)
+        || (httpStatusOf(error) === 404 && this.transport instanceof StreamableHTTPClientTransport && this.transport.sessionId);
+      clearInterval(this.toolPoll);
+      this.toolPoll = undefined;
+      this.discoveredTools = [];
+      this.discoveredResources = [];
+      if (!this.activeCalls) {
+        this.state = "connecting";
+        await this.dispose();
+        if (this.generation !== generation) return this.state;
+        if (stale) return this.runConnect(++this.generation);
+      }
+      return this.recordFailure(error, startedAt);
+    }
   }
 
   private async runConnect(generation: number): Promise<McpConnectionStatus> {
@@ -368,49 +464,48 @@ export class McpConnection {
     this.lastFailureHttpStatus = undefined;
     if (this.oauth) this.diagnostic("info", "oauth_connect_started", tokenSummary(this.oauth.tokens()));
     try {
-      const client = new Client(
-        { name: this.options.clientName ?? "CoilCoil", version: this.options.clientVersion ?? "0.1.0" },
-        { capabilities: {} },
-      );
-      const transport = this.buildTransport();
-      // The handshake already owns resources (a process/socket), even before
-      // initialization succeeds. close() and timeout cleanup must see them.
-      this.client = client;
-      this.transport = transport;
-      this.watchForClose(client);
-      await this.withTimeout(
-        this.oauth ? this.oauth.withAuthContext(() => client.connect(transport)) : client.connect(transport),
-        `连接 ${this.name} 超时（${Math.round(this.timeoutMs / 1000)} 秒）。`,
-      );
+      const connected = await this.connectClient(generation);
+      if (!connected || generation !== this.generation) return this.state;
+      const handshakeMs = Date.now() - startedAt;
+      const { client, startToolRefresh } = connected;
+      await this.discover(client);
       if (generation !== this.generation) return this.state;
-      if (this.oauth) await this.oauth.withAuthContext(() => this.discover(client));
-      else await this.discover(client);
-      if (generation !== this.generation) return this.state;
-      if (this.client !== client) throw new Error(`MCP Server「${this.name}」在发现工具和资源时断开了连接。`);
+      if (this.client !== client || this.state !== "connecting") throw new Error(`MCP Server「${this.name}」在发现工具和资源时断开了连接。`);
       this.state = "connected";
-      this.diagnostic("info", "mcp_connected", { elapsedMs: Date.now() - startedAt, toolCount: this.discoveredTools.length, resourceCount: this.discoveredResources.length });
+      const elapsedMs = Date.now() - startedAt;
+      this.diagnostic("info", "mcp_connected", {
+        elapsedMs, handshakeMs, discoveryMs: elapsedMs - handshakeMs,
+        toolCount: this.discoveredTools.length, resourceCount: this.discoveredResources.length,
+      });
+      this.options.onToolsChanged?.(this.discoveredTools);
+      startToolRefresh();
+      if (client instanceof StatelessCatalogClient) void client.startToolNotifications();
       return this.state;
     } catch (error) {
       if (generation !== this.generation) return this.state;
       await this.dispose();
       if (generation !== this.generation) return this.state;
-      if (error instanceof UnauthorizedError) {
-        this.state = "needs-auth";
-        this.lastFailure = undefined;
-        this.diagnostic("warn", "mcp_auth_required", { elapsedMs: Date.now() - startedAt });
-        if (this.oauth) this.diagnostic("warn", "oauth_auth_required", tokenSummary(this.oauth.tokens()));
-        return this.state;
-      }
-      this.state = "failed";
-      this.lastFailure = this.failureText(error);
-      this.lastFailureHttpStatus = httpStatusOf(error);
-      this.options.diagnostic?.("error", "mcp_connect_failed", { server: this.name, elapsedMs: Date.now() - startedAt, httpStatus: this.lastFailureHttpStatus }, error);
-      if (this.oauth) this.diagnostic("warn", "oauth_connect_failed", {
-        httpStatus: this.lastFailureHttpStatus,
-        ...tokenSummary(this.oauth.tokens()),
-      });
+      return this.recordFailure(error, startedAt);
+    }
+  }
+
+  private recordFailure(error: unknown, startedAt: number): McpConnectionStatus {
+    if (error instanceof UnauthorizedError) {
+      this.state = "needs-auth";
+      this.lastFailure = undefined;
+      this.diagnostic("warn", "mcp_auth_required", { elapsedMs: Date.now() - startedAt });
+      if (this.oauth) this.diagnostic("warn", "oauth_auth_required", tokenSummary(this.oauth.tokens()));
       return this.state;
     }
+    this.state = "failed";
+    this.lastFailure = this.failureText(error);
+    this.lastFailureHttpStatus = httpStatusOf(error);
+    this.options.diagnostic?.("error", "mcp_connect_failed", { server: this.name, elapsedMs: Date.now() - startedAt, httpStatus: this.lastFailureHttpStatus }, error);
+    if (this.oauth) this.diagnostic("warn", "oauth_connect_failed", {
+      httpStatus: this.lastFailureHttpStatus,
+      ...tokenSummary(this.oauth.tokens()),
+    });
+    return this.state;
   }
 
   /**
@@ -436,7 +531,7 @@ export class McpConnection {
    * `client` before closing it, so the close it causes finds a stranger here
    * and leaves the status `close` and `runConnect` are in the middle of setting.
    */
-  private watchForClose(client: Client): void {
+  private watchForClose(client: CatalogClient): void {
     const onError = client.onerror;
     client.onerror = (error) => {
       this.options.diagnostic?.("error", "mcp_transport_error", { server: this.name }, error);
@@ -445,11 +540,17 @@ export class McpConnection {
     client.onclose = () => {
       if (this.client !== client) return;
       this.diagnostic("warn", "mcp_disconnected", { previousStatus: this.state });
-      this.client = undefined;
-      this.transport = undefined;
+      clearInterval(this.toolPoll);
+      this.toolPoll = undefined;
+      const connecting = this.state === "connecting";
       this.state = "not connected";
       this.discoveredTools = [];
       this.discoveredResources = [];
+      // Keep references during the handshake so failure cleanup can close both resources.
+      if (connecting) return;
+      this.activeCalls = 0;
+      this.client = undefined;
+      this.transport = undefined;
     };
   }
 
@@ -501,39 +602,86 @@ export class McpConnection {
    * "method not found" error rather than an empty list, so a refusal there is
    * not allowed to fail the whole connection — the tools are what matter.
    */
-  private async discover(client: Client): Promise<void> {
-    const timeout = this.timeoutMs;
-    const tools = await collectPages(async (cursor) => {
-      const page = await client.listTools(cursor === undefined ? undefined : { cursor }, { timeout });
-      return { items: page.tools, nextCursor: page.nextCursor };
-    });
+  private async discover(client: CatalogClient): Promise<void> {
+    // Each concurrent request must track its own attempted refresh token.
+    const request = <T>(work: () => Promise<T>) => this.oauth ? this.oauth.withAuthContext(work) : work();
+    const [tools, resources] = await Promise.all([
+      request(() => this.listTools(client)),
+      this.options.definition.exposeResources && client.supportsResources
+        ? request(() => client.readResourceCatalog(this.timeoutMs)).catch(() => [])
+        : [],
+    ]);
     if (this.client !== client) return;
+    this.discoveredTools = tools;
+    this.discoveredResources = resources.map(({ uri, name, mimeType }) => ({ uri, name, mimeType }));
+  }
+
+  private async listTools(client: CatalogClient): Promise<McpToolSummary[]> {
+    const tools = await client.readToolCatalog(this.timeoutMs);
     const excluded = new Set(this.options.definition.excludeTools);
-    this.discoveredTools = tools
+    return tools
       .filter((tool) => !excluded.has(tool.name))
       .map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }));
-    if (!this.options.definition.exposeResources) {
-      this.discoveredResources = [];
-      return;
-    }
-    try {
-      const resources = await collectPages(async (cursor) => {
-        const page = await client.listResources(cursor === undefined ? undefined : { cursor }, { timeout });
-        return { items: page.resources, nextCursor: page.nextCursor };
-      });
-      if (this.client !== client) return;
-      this.discoveredResources = resources.map((resource) => ({
-        uri: resource.uri,
-        name: resource.name,
-        mimeType: resource.mimeType,
-      }));
-    } catch {
-      if (this.client === client) this.discoveredResources = [];
-    }
+  }
+
+  private watchToolChanges(client: CatalogClient): () => void {
+    let pending = false;
+    let refreshing = false;
+    let pollInterval = TOOL_POLL_INTERVAL_MS;
+    let retryDelay = 0;
+    let pollsToSkip = 0;
+    const connected = () => this.client === client && this.state === "connected";
+    const refresh = async (): Promise<void> => {
+      if (!connected() || refreshing) return;
+      // A pending list_changed notification always bypasses the background poll delay.
+      let polling = !pending;
+      if (polling && pollsToSkip > 0) {
+        pollsToSkip--;
+        return;
+      }
+      refreshing = true;
+      try {
+        do {
+          pending = false;
+          const list = () => this.listTools(client);
+          const tools = await (this.oauth ? this.oauth.withAuthContext(list) : list());
+          if (!connected()) return;
+          retryDelay = 0;
+          pollsToSkip = 0;
+          polling = false; // Any further pass in this loop was requested by a notification.
+          if (!isDeepStrictEqual(tools, this.discoveredTools)) {
+            this.discoveredTools = tools;
+            this.options.onToolsChanged?.(tools);
+          }
+        } while (pending && connected());
+      } catch (error) {
+        if (polling) {
+          // Retry once at the usual rate, then skip whole timer ticks on consecutive failures.
+          retryDelay = Math.min(retryDelay ? retryDelay * 2 : pollInterval, TOOL_POLL_MAX_DELAY_MS);
+          pollsToSkip = retryDelay / pollInterval - 1;
+        }
+        if (connected()) this.options.diagnostic?.("warn", "mcp_tools_refresh_failed", { server: this.name }, error);
+      } finally {
+        refreshing = false;
+      }
+    };
+    client.watchToolChanges(() => {
+      pending = true;
+      void refresh();
+    });
+    return () => {
+      if (!connected()) return;
+      if (pending) void refresh();
+      // Poll slowly even with push, in case the HTTP notification stream missed an update.
+      if (client.supportsToolNotifications) pollInterval = TOOL_NOTIFICATION_FALLBACK_MS;
+      this.toolPoll = setInterval(() => void refresh(), pollInterval);
+      this.toolPoll.unref?.();
+    };
   }
 
   /** Redeem an authorization code the browser handed back, then reconnect. */
   async finishAuth(code: string): Promise<McpConnectionStatus> {
+    const generation = this.generation;
     const transport = this.transport;
     if (transport instanceof StreamableHTTPClientTransport) {
       if (this.oauth) await this.oauth.withAuthContext(() => transport.finishAuth(code));
@@ -542,12 +690,16 @@ export class McpConnection {
       // The failed attempt tore its transport down, so build a fresh one purely
       // to carry the code exchange; the reconnect below is what actually runs.
       const rebuilt = this.buildTransport();
-      if (rebuilt instanceof StreamableHTTPClientTransport) {
-        if (this.oauth) await this.oauth.withAuthContext(() => rebuilt.finishAuth(code));
-        else await rebuilt.finishAuth(code);
+      try {
+        if (rebuilt instanceof StreamableHTTPClientTransport) {
+          if (this.oauth) await this.oauth.withAuthContext(() => rebuilt.finishAuth(code));
+          else await rebuilt.finishAuth(code);
+        }
+      } finally {
+        await rebuilt.close().catch(() => undefined);
       }
-      await rebuilt.close().catch(() => undefined);
     }
+    if (generation !== this.generation) return this.state;
     this.state = "not connected";
     return this.connect();
   }
@@ -606,19 +758,26 @@ export class McpConnection {
     }
     const client = this.client;
     if (!client) throw new Error(`MCP Server「${this.name}」还没有连接。`);
-    const call = () => client.callTool(
-      { name, arguments: args },
-      undefined,
-      { timeout: this.options.definition.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, signal },
-    );
-    return this.oauth ? this.oauth.withAuthContext(call) : call();
+    const call = (): Promise<unknown> => client.invokeTool(name, args, this.timeoutMs, signal);
+    this.activeCalls++;
+    try {
+      return await (this.oauth ? this.oauth.withAuthContext(call) : call());
+    } finally {
+      if (this.client === client) {
+        this.activeCalls--;
+        if (this.activeCalls === 0 && this.state !== "connected") await this.dispose();
+      }
+    }
   }
 
   private async dispose(): Promise<void> {
     const client = this.client;
     const transport = this.transport;
     this.client = undefined;
+    this.activeCalls = 0;
     this.transport = undefined;
+    clearInterval(this.toolPoll);
+    this.toolPoll = undefined;
     await client?.close().catch(() => undefined);
     await transport?.close().catch(() => undefined);
   }

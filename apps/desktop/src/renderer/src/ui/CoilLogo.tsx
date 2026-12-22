@@ -24,34 +24,29 @@ import { useId } from "react";
  */
 export function CoilLogo({ size = 34 }: { size?: number }): React.JSX.Element {
   const instance = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const gradientId = `coil-logo-gradient-${instance}`;
-  const maskId = `coil-logo-mask-${instance}`;
+  const upperId = `spark-logo-upper-${instance}`;
+  const lowerId = `spark-logo-lower-${instance}`;
   return (
     <svg
       className="coil-logo"
-      viewBox="0 0 100 100"
+      viewBox="0 0 120 120"
       width={size}
       height={size}
       role="img"
-      aria-label="CoilCoil"
+      aria-label="Spark Agent"
     >
       <defs>
-        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-          <stop className="coil-logo-ink-1" offset="20%" stopColor="#000000" />
-          <stop className="coil-logo-ink-2" offset="50%" stopColor="#2a2a2a" />
-          <stop className="coil-logo-ink-3" offset="80%" stopColor="#1a1a1a" />
+        <linearGradient id={upperId} x1="0" y1="0" x2="1" y2="1">
+          <stop className="coil-logo-ink-1" offset="0%" stopColor="currentColor" />
+          <stop className="coil-logo-ink-2" offset="100%" stopColor="currentColor" stopOpacity="0.82" />
         </linearGradient>
-        <mask id={maskId} className="coil-logo-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
-          <polygon points="0,0 100,0 100,100 0,100" fill="black" />
-          <polygon points="25,25 75,25 50,75" fill="white" />
-          <polygon points="50,25 75,75 25,75" fill="white" />
-          <polygon points="35,35 65,35 50,65" fill="white" />
-          <polygon points="35,35 65,35 50,65" fill="white" />
-          <polygon points="35,35 65,35 50,65" fill="white" />
-          <polygon points="35,35 65,35 50,65" fill="white" />
-        </mask>
+        <linearGradient id={lowerId} x1="0" y1="0" x2="1" y2="1">
+          <stop className="coil-logo-ink-3" offset="0%" stopColor="currentColor" stopOpacity="0.52" />
+          <stop className="coil-logo-ink-3" offset="100%" stopColor="currentColor" stopOpacity="0.34" />
+        </linearGradient>
       </defs>
-      <rect width="100" height="100" fill={`url(#${gradientId})`} mask={`url(#${maskId})`} />
+      <path d="M96 24 Q63 51 24 46 Q47 64 36 84 Q56 73 74 96 Q69 57 96 24 Z" fill={`url(#${lowerId})`} />
+      <path d="M96 24 Q63 51 24 46 Q47 64 36 84 Z" fill={`url(#${upperId})`} />
     </svg>
   );
 }

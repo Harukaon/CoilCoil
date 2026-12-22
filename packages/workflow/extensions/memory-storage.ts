@@ -355,7 +355,8 @@ async function listLooseMarkdown(paths: ProjectMemoryPaths): Promise<string[]> {
     return (await readdir(paths.projectMemoryDir, { withFileTypes: true }))
       .filter((entry) => entry.isFile()
         && entry.name.toLowerCase().endsWith(".md")
-        && entry.name !== basename(paths.memoryFile))
+        && entry.name !== basename(paths.memoryFile)
+        && entry.name !== "LEDGER.md")
       .map((entry) => entry.name)
       .sort((left, right) => left.localeCompare(right, "zh-Hans"));
   } catch (error) {

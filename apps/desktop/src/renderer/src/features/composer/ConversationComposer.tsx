@@ -36,6 +36,8 @@ export function ConversationComposer({
   modelMenuOpen,
   modelChanging,
   autoFocus,
+  submitDisabled,
+  submitDisabledTitle,
   onSubmit,
   onDocumentChange,
   onReplaceTextRange,
@@ -75,6 +77,8 @@ export function ConversationComposer({
   modelMenuOpen: boolean;
   modelChanging: boolean;
   autoFocus?: boolean;
+  submitDisabled?: boolean;
+  submitDisabledTitle?: string;
   onSubmit: (event: FormEvent) => void;
   document: PromptDocument;
   onDocumentChange: (document: PromptDocument) => void;
@@ -165,8 +169,8 @@ export function ConversationComposer({
         ref={inputRef as never}
         document={document}
         onChange={onDocumentChange}
-        ariaLabel={inline ? "编辑历史消息" : "发送消息给 CoilCoil"}
-        placeholder={inline ? "编辑历史消息…" : "让 CoilCoil 处理这个项目…"}
+        ariaLabel={inline ? "编辑历史消息" : "发送消息给 Spark Agent"}
+        placeholder={inline ? "编辑历史消息…" : "让 Spark Agent 处理这个项目…"}
         disabled={!project || loading || startingSession || modelChanging}
         onPasteImages={onPaste}
         onCompositionStart={onCompositionStart}
@@ -206,8 +210,8 @@ export function ConversationComposer({
           className="send-button"
           type="submit"
           aria-label={inline ? "从这里重新开始" : running ? (goalActive ? "介入当前轮次" : "加入队列") : "发送消息"}
-          title={!inline && running && goalActive ? "目标模式：消息会插进当前轮次，不排队" : undefined}
-          disabled={!project || loading || startingSession || modelChanging || (!draft.trim() && !images.length)}
+          title={inline ? submitDisabledTitle : !inline && running && goalActive ? "目标模式：消息会插进当前轮次，不排队" : undefined}
+          disabled={!project || loading || startingSession || modelChanging || Boolean(submitDisabled) || (!draft.trim() && !images.length)}
         >
           <ArrowUp size={17} strokeWidth={2.2} />
         </button>

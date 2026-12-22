@@ -631,7 +631,7 @@ async function main() {
     assert.equal(nativeProviderUi.baseUrlInput, false, "A native Pi provider must not prompt for a Base URL.");
     assert.equal(nativeProviderUi.credentialInput, true, "A native Pi provider did not expose its credential field.");
     const selectedAzureProvider = await client.evaluate(`(() => {
-      const row = [...document.querySelectorAll(".provider-catalog-group button")].find((button) => button.textContent.includes("azure-openai-responses"));
+      const row = [...document.querySelectorAll(".provider-catalog-group button")].find((button) => button.querySelector("small")?.textContent === "azure");
       if (!row) return false;
       row.click();
       return true;

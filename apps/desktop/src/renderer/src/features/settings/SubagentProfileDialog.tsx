@@ -18,7 +18,7 @@ import {
   subagentModelOptions,
   subagentToolBlurb,
   type SubagentDraft,
-} from "./subagentProfiles";
+} from "../subagents/subagentProfiles";
 import "./subagent-dialog.css";
 
 const SCOPE_HINTS: Record<SubagentProfileScope, string> = {
@@ -199,7 +199,7 @@ export function SubagentProfileDialog({
               onChange={(model) => update({ model })}
               searchable
             />
-            <small className="subagent-form-hint">不选就不能派发它：宁可不可用，也不悄悄用主会话的模型跑。</small>
+            <small className="subagent-form-hint">{profile?.fileModel ? "不另选时，沿用文件中的模型。" : "未配置模型时，主 Agent 无法派发任务给它。"}</small>
           </Field>
 
         </form>

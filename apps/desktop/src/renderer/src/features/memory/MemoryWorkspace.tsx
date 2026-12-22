@@ -1,5 +1,5 @@
 import { ArrowLeft, BookOpen, CheckCircle2, ChevronDown, ChevronRight, LoaderCircle, RefreshCw, Save, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   MemoryConfigurationSnapshot,
   MemoryDocumentSnapshot,
@@ -33,20 +33,12 @@ function shortPath(path: string, segments = 3): string {
   return parts.length <= segments ? path : `…/${parts.slice(-segments).join("/")}`;
 }
 
-/**
- * One editable draft per file the store holds, global included.
- *
- * Keying everything by path lets the map hand back a node and the editor open it
- * without caring which of the two kinds of memory it was — the distinction that
- * used to be a pair of tabs is now just where the node sits on the map.
- */
-function draftsFor(configuration: MemoryConfigurationSnapshot): Record<string, string> {
-  return Object.fromEntries([
-    [configuration.global.filePath, configuration.global.content],
-    ...configuration.projects.map((document) => [document.filePath, document.content] as const),
-    ...(configuration.jottings ?? []).map((document) => [document.filePath, document.content] as const),
-  ]);
-}
+const reviewGroups = [
+  { status: "pending", label: "待筛选", empty: "当前工作区没有待筛选的随手记。" },
+  { status: "reviewed", label: "已筛选", empty: "当前工作区还没有已筛选的随手记。" },
+  { status: "unknown", label: "状态未知", empty: "所有随手记都有筛选状态。" },
+] as const;
+type MemoryView = "curated" | typeof reviewGroups[number]["status"];
 
 function statusLabel(inspection?: RuntimeInspectionSnapshot): string {
   const state = inspection?.memory?.state;
@@ -82,12 +74,13 @@ export function MemoryWorkspace({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [settings, setSettings] = useState<MemorySettings>();
   const [models, setModels] = useState<RuntimeConfiguration["models"]>([]);
-  const [view, setView] = useState<"curated" | "jottings">("curated");
+  const [view, setView] = useState<MemoryView>("curated");
   const [selectedPath, setSelectedPath] = useState<string>();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const noteRequest = useRef(0);
 
   const load = useCallback(async (surfaceError = false): Promise<void> => {
     setLoading(true);
@@ -100,8 +93,9 @@ export function MemoryWorkspace({
         window.coilcoil.request<RuntimeConfiguration>({ type: "get_configuration" }, runtimeId),
       ]);
       setConfiguration(next);
+      noteRequest.current++;
       setSettings(next.settings);
-      setDrafts(draftsFor(next));
+      setDrafts({});
       setInspection(nextInspection);
       setModels(nextModels.models);
       setSelectedPath((current) => current ?? next.global.filePath);
@@ -122,18 +116,38 @@ export function MemoryWorkspace({
     });
   }, [runtimeId]);
 
+  const projectDirectory = configuration?.project?.directory;
+  const memory = inspection?.memory;
+  useEffect(() => {
+    if (!projectDirectory || memory?.projectMemoryDir !== projectDirectory) return;
+    const request = ++noteRequest.current;
+    void window.coilcoil.request<MemoryConfigurationSnapshot>({ type: "get_memory_configuration", cwd }, runtimeId)
+      .then((next) => {
+        if (request !== noteRequest.current || next.project?.directory !== projectDirectory) return;
+        setConfiguration((current) => current && { ...current, jottings: next.jottings });
+      }).catch((error: Error) => { if (request === noteRequest.current) toastError(error.message); });
+    return () => { noteRequest.current++; };
+  }, [cwd, runtimeId, projectDirectory, memory?.projectMemoryDir, memory?.pendingNotes, memory?.completedAt]);
+
   const documents = useMemo((): MemoryDocumentSnapshot[] => (
     configuration ? [configuration.global, ...configuration.projects, ...(configuration.jottings ?? [])] : []
   ), [configuration]);
-  const selected = documents.find((document) => document.filePath === selectedPath);
-  const selectedDraft = selectedPath ? drafts[selectedPath] ?? "" : "";
+  const groups = reviewGroups.map((group) => ({
+    ...group,
+    notes: (configuration?.jottings ?? []).filter((note) => (note.reviewStatus ?? "unknown") === group.status),
+  }));
+  const group = groups.find((item) => item.status === view);
+  const selected = group
+    ? group.notes.find((note) => note.filePath === selectedPath) ?? group.notes[0]
+    : documents.find((document) => document.filePath === selectedPath && document.kind !== "jotting") ?? configuration?.global;
+  const selectedDraft = selected ? drafts[selected.filePath] ?? selected.content : "";
   const selectedLimit = selected
     ? selected.kind === "entry" || selected.kind === "jotting" ? 0 : memoryMaxChars(selected.scope, settings, selected)
     : 0;
   const selectedCount = charCount(selectedDraft);
 
   const editedDocuments = useMemo(
-    () => documents.filter((document) => (drafts[document.filePath] ?? "") !== document.content),
+    () => documents.filter((document) => drafts[document.filePath] !== undefined && drafts[document.filePath] !== document.content),
     [documents, drafts],
   );
   const dirty = useMemo(() => {
@@ -162,8 +176,9 @@ export function MemoryWorkspace({
         },
       }, runtimeId);
       setConfiguration(next);
+      noteRequest.current++;
       setSettings(next.settings);
-      setDrafts(draftsFor(next));
+      setDrafts({});
       toastSuccess("已保存。随手记由后台筛选，长期记忆更新将在新对话生效。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -229,8 +244,11 @@ export function MemoryWorkspace({
 
           <div className="memory-view-tabs">
             <button type="button" aria-pressed={view === "curated"} onClick={() => { setView("curated"); setSelectedPath(configuration.project?.filePath ?? configuration.global.filePath); }}>长期记忆</button>
-            <button type="button" aria-pressed={view === "jottings"} onClick={() => { setView("jottings"); setSelectedPath(configuration.jottings?.[0]?.filePath); }}>当前 Workspace 随手记（{configuration.jottings?.length ?? 0}）</button>
-            <span>随手记先保存候选内容，后台筛选后才写入长期索引和文档。</span>
+            <span>当前工作区随手记</span>
+            {groups.filter((item) => item.status !== "unknown" || item.notes.length || view === "unknown").map((item) => (
+              <button key={item.status} type="button" aria-pressed={view === item.status}
+                onClick={() => setView(item.status)}>{item.label}（{item.notes.length}）</button>
+            ))}
           </div>
 
           <div className="memory-stage">
@@ -240,11 +258,11 @@ export function MemoryWorkspace({
               selectedPath={selectedPath}
               onSelect={selectNode}
             /> : <div className="memory-jottings-list">
-              {(configuration.jottings ?? []).map((document) => <button type="button" key={document.filePath}
-                aria-pressed={document.filePath === selectedPath} onClick={() => setSelectedPath(document.filePath)}>
-                <strong>{document.label}</strong><small>{document.contentChars.toLocaleString()} 字</small>
+              {group?.notes.map((document) => <button type="button" key={document.filePath}
+                aria-pressed={document.filePath === selected?.filePath} onClick={() => setSelectedPath(document.filePath)}>
+                <strong>{document.label}</strong><small>{group.label} · {document.contentChars.toLocaleString()} 字</small>
               </button>)}
-              {!configuration.jottings?.length ? <p>当前 Workspace 还没有随手记。Agent 会先在这里记录候选信息，后台再决定哪些值得长期保留。</p> : null}
+              {!group?.notes.length ? <p>{group?.empty}</p> : null}
             </div>}
             <aside className="memory-inspector">
               {selected ? <>
@@ -265,10 +283,10 @@ export function MemoryWorkspace({
                   spellCheck={false}
                   placeholder={selected.kind === "jotting" ? "候选观察、来源和证据…" : selected.kind === "entry" ? "这条记忆的正文，写细一点…" : "索引和重要事实…"}
                 />
-                <p>{selected.kind === "jotting" ? "随手记是待筛选的材料，不会常驻模型上下文。整理过的原始记录保留以便追溯。" : selected.kind === "entry"
+                <p>{selected.kind === "jotting" ? "筛选状态对应已保存的内容。后台会保留原始随手记，只将有长期价值的内容写入长期记忆。" : selected.kind === "entry"
                   ? "正文不常驻上下文，也不限字数——模型按索引里的一句话说明决定要不要读它。"
                   : "长期索引在新会话开始时注入；已开始的会话沿用原有快照。"}</p>
-              </> : <p className="memory-empty">在左边的星云里点一个节点，<br />就能在这里读它、改它。</p>}
+              </> : null}
             </aside>
           </div>
         </> : null}

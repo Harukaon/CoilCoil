@@ -15,10 +15,11 @@ function harness(t: test.TestContext) {
     args: [fileURLToPath(new URL("../../../scripts/fixtures/mcp-adversarial-server.mjs", import.meta.url))],
     env: {}, headers: {}, lifecycle: "lazy", idleTimeout: 1, exposeResources: false, directTools: false,
     excludeTools: [], debug: false, disabled: false, requestTimeoutMs: 5000 } as McpServerConfiguration;
-  const manager = new McpManager({ loadServers: () => [definition], store: new McpCredentialStore(join(root, "credentials.json")),
+  let reads = 0;
+  const manager = new McpManager({ loadServers: () => { reads++; return [definition]; }, store: new McpCredentialStore(join(root, "credentials.json")),
     callback: new McpAuthCallbackServer([0]), openAuthorization() {} });
   t.after(async () => { await manager.close(); rmSync(root, { recursive: true, force: true }); });
-  return { manager, root };
+  return { manager, root, reads: () => reads };
 }
 
 test("non-browser MCP tools keep their advertised names across browser alias collisions", async (t) => {
@@ -62,4 +63,20 @@ test("idle collection never closes an active MCP call and counts concurrent call
   now += 2;
   internal.sweepIdleConnections();
   assert.equal((await manager.status()).connectedCount, 0, "completed work remains eligible for normal idle collection");
+});
+
+test("a validated call checks the live schema and dispatches with one configuration read", async (t) => {
+  const { manager, reads, root } = harness(t);
+  const result = await manager.callTool("documents", "snapshot", {}, undefined, undefined, (tool, args) => {
+    assert.equal(tool?.name, "snapshot");
+    assert.equal(tool?.inputSchema?.type, "object");
+    return args;
+  }) as { content: Array<{ text: string }> };
+  assert.equal(result.content[0].text, "snapshot");
+  assert.equal(reads(), 1);
+  const readyPath = join(root, "rejected");
+  await assert.rejects(manager.callTool("documents", "wait", { readyPath, releasePath: readyPath }, undefined, undefined,
+    () => { throw new Error("rejected by validator"); }), /rejected by validator/);
+  assert.equal(reads(), 2);
+  assert.equal(existsSync(readyPath), false, "invalid input must never reach the server");
 });

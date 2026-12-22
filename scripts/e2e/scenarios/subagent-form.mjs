@@ -1,7 +1,7 @@
 // 设置页里「添加子 Agent」的表单，在真实桌面应用里一项一项真点：
 //   - 空表单点保存，错误提示要在按钮上方看得见（它曾经落在滚动区最底下，点了保存像是没反应）；
 //   - 填完保存：弹窗关掉、列表里出现、文件写进项目里、模型存下来、焦点回到「添加子 Agent」按钮；
-//   - 已经打开的对话里，主 Agent 马上能派它，它收到的就是表单里写的提示词和勾选的工具；
+//   - 新对话里，主 Agent 马上能派它，它收到的就是表单里写的提示词和勾选的工具；
 //   - 编辑：名字改不了，改说明保存后文件跟着变；
 //   - 删除：先问；取消什么也不动；确认后文件和模型设置一起没了。
 // 命令层（保存、删除、会话里生效）由 subagent-custom 场景管，这里只管表单本身。
@@ -22,25 +22,33 @@ export async function run({ ui, check, gatewayLog, page, root, paths, shot }) {
   const child = [{ tool: "ls", args: { path: "." } }, { echo: true }];
   const dispatch = (agent) => ({ tool: "subagent", args: { agent, task: `${agent} MOCK:${JSON.stringify(child)}` } });
 
-  // 对话要先真正开始，右栏的运行时面板才有东西可读，项目级的子 Agent 也才知道写进哪个项目。
+  const rowOf = (name) => page.locator(".subagent-settings-row", { hasText: name });
+  const openSettings = async () => {
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("navigation", { name: "设置栏目" }).getByRole("button", { name: "子 Agent", exact: true }).click();
+    await rowOf("Hacker").first().waitFor({ timeout: 15_000 });
+  };
+  const back = page.getByRole("button", { name: "返回工作区" });
+  // 还没发送第一条消息，没有会话快照，也能读取和保存已有模型。
   await ui.newConversation("projA");
-  await ui.send([{ tool: "ls", args: { path: "." } }, { echo: true }], "先让对话开起来");
-
-  // —— 打开右栏「运行时」里的「子 Agent」 ——
-  const expand = page.getByRole("button", { name: "展开作业栏" });
-  if (await expand.count()) await expand.click();
-  await page.waitForTimeout(300);
-  if (!(await page.getByRole("button", { name: "运行时", exact: true }).count())) {
-    await page.getByRole("button", { name: "打开面板" }).first().click();
-    await page.waitForTimeout(300);
-  }
-  const menu = page.getByRole("menuitem", { name: "运行时", exact: true });
-  if (await menu.count()) await menu.first().click();
-  else await page.getByRole("button", { name: "运行时", exact: true }).first().click();
-  await page.waitForTimeout(700);
-  await page.locator(".runtime-section summary", { hasText: "子 Agent" }).first().click();
-  const rowOf = (name) => page.locator(".runtime-subagent-model-row", { hasText: name });
-  await rowOf("Hacker").first().waitFor({ timeout: 15_000 });
+  await openSettings();
+  const explore = page.getByRole("button", { name: "Explore 默认模型" });
+  const saveModels = page.getByRole("button", { name: "保存配置", exact: true });
+  check("新对话里能读到已有模型", (await explore.innerText()).includes("Mock 1"));
+  await explore.click();
+  await page.getByRole("option", { name: /未配置/ }).click();
+  await saveModels.click();
+  await page.getByRole("status").filter({ hasText: "已保存子 Agent 模型配置" }).first().waitFor({ timeout: 5_000 });
+  check("清除一个模型并保存，其他模型没有被改动", !settings().models?.explore && settings().models?.worker === "mock/mock-1");
+  await back.click();
+  await openSettings();
+  check("重新打开设置时，能读到清除后的配置", (await explore.innerText()).includes("未配置"));
+  await explore.click();
+  await page.getByRole("option", { name: /Mock 1/ }).first().click();
+  await saveModels.click();
+  await ui.waitFor(() => settings().models?.explore === "mock/mock-1", 5_000);
+  check("首次发送前已保存模型，未请求模型", gatewayLog().length === 0);
+  await shot("draft-subagent-settings");
   check("设置页里列出了内置的几个子 Agent，没有「编辑/删除」按钮", (await rowOf("Explore").count()) === 1 && (await page.getByRole("button", { name: /^(编辑|删除) (explore|hacker|worker|reviewer)$/ }).count()) === 0);
 
   const add = page.getByRole("button", { name: "添加子 Agent", exact: true });
@@ -76,7 +84,7 @@ export async function run({ ui, check, gatewayLog, page, root, paths, shot }) {
   // 共用弹窗曾经因此把光标抢到「名字」框里。这里直接让那个组件的状态更新，不碰焦点，才测得准；
   // 找不到那个组件（比如 React 内部结构变了）就明说，不悄悄跳过。
   const rerender = await page.evaluate(async () => {
-    const host = document.querySelector(".runtime-subagent-models");
+    const host = document.querySelector(".subagent-settings-list");
     const key = host && Object.keys(host).find((name) => name.startsWith("__reactFiber$"));
     let fiber = key ? host[key] : null;
     while (fiber && !(typeof fiber.type === "function" && fiber.memoizedState?.queue?.dispatch)) fiber = fiber.return;
@@ -113,7 +121,8 @@ export async function run({ ui, check, gatewayLog, page, root, paths, shot }) {
   check("模型选择也存下来了", settings().models?.["ui-checker"] === "mock/mock-1", JSON.stringify(settings()));
   check("保存之后焦点回到「添加子 Agent」按钮（不是丢到页面顶上）", (await page.evaluate(() => document.activeElement?.textContent?.trim())) === "添加子 Agent");
 
-  // —— 已打开的对话里，主 Agent 马上能派它 ——
+  // —— 返回工作区后，新对话第一条消息就能派它 ——
+  await back.click();
   await ui.send([dispatch("ui-checker"), { echo: true }], "派表单里加的");
   const entryOf = () => gatewayLog().find((entry) => (entry.systemFull ?? "").includes(PROMPT));
   await ui.waitFor(entryOf, 60_000);
@@ -124,6 +133,7 @@ export async function run({ ui, check, gatewayLog, page, root, paths, shot }) {
   check("因为勾了修改文件，它带着 Git 安全规则", Boolean(entry?.systemFull.includes("<git_safety>")));
 
   // —— 编辑：名字改不了，改说明 ——
+  await openSettings();
   await page.getByRole("button", { name: "编辑 ui-checker" }).click();
   const editDialog = page.getByRole("dialog", { name: /编辑子 Agent「ui-checker」/ });
   await editDialog.waitFor({ timeout: 5_000 });

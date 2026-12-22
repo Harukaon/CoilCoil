@@ -3,6 +3,7 @@ import {
   type AuthPrompt,
 } from "@earendil-works/pi-ai";
 import {
+  discoverLlamaRouterModels,
   readStoredCredential,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -174,7 +175,7 @@ export abstract class RuntimeProviderAuth extends RuntimeProviderSettings {
       case "device_code":
         this.updateProviderAuth(flow, {
           status: "authorizing",
-          message: "请在浏览器中输入设备验证码，CoilCoil 会自动等待授权完成。",
+          message: "请在浏览器中输入设备验证码，Spark Agent 会自动等待授权完成。",
           deviceCode: {
             userCode: event.userCode,
             verificationUri: event.verificationUri,
@@ -370,6 +371,22 @@ export abstract class RuntimeProviderAuth extends RuntimeProviderSettings {
   async fetchProviderModels(input: FetchProviderModelsInput): Promise<FetchProviderModelsResult> {
     const baseUrl = assertOptionalUrl(input.baseUrl, "Base URL");
     if (!baseUrl) throw new Error("拉取模型列表需要 Base URL。");
+    if (input.catalog === "llama.cpp") {
+      const apiKey = await this.resolveProviderApiKey(input.provider, input.apiKey);
+      const models = await discoverLlamaRouterModels(baseUrl, apiKey, AbortSignal.timeout(20_000));
+      return { models: models.map(({ model, status }) => ({
+        id: model.id,
+        name: model.name,
+        llamaCpp: {
+          status,
+          model: {
+            id: model.id, name: model.name, api: model.api, baseUrl: model.baseUrl,
+            input: [...model.input], contextWindow: model.contextWindow, maxTokens: model.maxTokens,
+            reasoning: model.reasoning, compat: model.compat ? { ...model.compat } : undefined, cost: model.cost,
+          },
+        },
+      })) };
+    }
     // Model list is almost always OpenAI-compatible `/models`, independent of the chat protocol
     // (Anthropic / Gemini / etc.). Try with and without `/v1` so users do not need to flip API + URL.
     const apiKey = await this.resolveProviderApiKey(input.provider, input.apiKey);

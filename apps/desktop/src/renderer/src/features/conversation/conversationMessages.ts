@@ -80,7 +80,7 @@ function queuedMessages(queue: QueuedPrompt[]): ChatMessage[] {
     // A promoted entry stays in the queue until its steer actually lands, so the
     // row can show it leaving instead of vanishing into a gap with the message
     // neither queued nor yet in the transcript.
-    status: item.promoting ? "running" : "queued",
+    status: item.sending ? "sending" : item.promoting ? "running" : "queued",
   }));
 }
 

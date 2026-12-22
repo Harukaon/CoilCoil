@@ -70,9 +70,11 @@ test("a removed server is swept from CoilCoil's own files and never from the wor
     mcpServers: {
       enabled: { command: "enabled-server" },
       node_repl: { disabled: true },
+      second: { disabled: true },
+      owned: { disabled: true, command: "kept" },
     },
   }, null, 2)}\n`);
-  writeFileSync(join(agentDir, "mcp-removed-servers.json"), `${JSON.stringify({ servers: ["node_repl"] }, null, 2)}\n`);
+  writeFileSync(join(agentDir, "mcp-removed-servers.json"), `${JSON.stringify({ servers: ["node_repl", "second", "owned"] }, null, 2)}\n`);
   writeFileSync(join(agentDir, "mcp-disabled-servers.json"), `${JSON.stringify({ servers: ["node_repl", "workspace-off"] }, null, 2)}\n`);
   writeFileSync(join(projectPiDir, "mcp.json"), `${JSON.stringify({ mcpServers: { node_repl: { disabled: true } } }, null, 2)}\n`);
 
@@ -95,6 +97,8 @@ test("a removed server is swept from CoilCoil's own files and never from the wor
     const projectConfig = JSON.parse(readFileSync(join(projectPiDir, "mcp.json"), "utf8"));
     const disabled = JSON.parse(readFileSync(join(agentDir, "mcp-disabled-servers.json"), "utf8"));
     assert.equal(globalConfig.mcpServers.node_repl, undefined);
+    assert.equal(globalConfig.mcpServers.second, undefined);
+    assert.equal(globalConfig.mcpServers.owned.command, "kept");
     // The workspace file belongs to the project, not to CoilCoil: a refresh
     // reads it and leaves it exactly as it found it.
     assert.deepEqual(projectConfig.mcpServers.node_repl, { disabled: true });

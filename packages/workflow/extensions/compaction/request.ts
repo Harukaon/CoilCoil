@@ -38,6 +38,8 @@ export interface StreamRequestOptions {
   auth: RequestAuth;
   signal?: AbortSignal;
   prefix?: SummaryPrefix;
+  /** Match the session's audited tool schemas before checking the parent hash. */
+  projectPrefix?: (payload: unknown) => void;
   /** Include cold fallback/chunk calls in the same ledger without forcing prefix reuse. */
   cache?: AnthropicCacheController;
   /** Use the configured provider's account/model transforms, just like the main request. */
@@ -117,12 +119,13 @@ export function createStreamRequest(options: StreamRequestOptions): RequestSumma
         headers: liveHeaders(options.auth.headers),
         env: options.auth.env,
         cacheRetention: options.prefix?.cacheRetention ?? "none",
+        onPayload: options.prefix ? options.projectPrefix : undefined,
         maxRetries: 0,
         ...(model.reasoning ? { reasoning: "low" as const } : {}),
       };
       const cache = options.cache ?? options.prefix?.cache;
       const prepared = cache?.options(model, streamOptions, "compaction", { requireParent: Boolean(options.prefix) });
-      const source = (options.stream ?? streamSimple)(model, context, prepared?.options ?? streamOptions);
+      const source = (options.stream ?? streamSimple)(prepared?.model ?? model, context, prepared?.options ?? streamOptions);
       const stream = cache && prepared ? cache.observe(source, prepared.pending, "compaction") : source;
       for await (const _event of stream) {
         events++;

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, createReadStream, mkdirSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { open, readdir, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ClaudeCodeSshTarget } from "../shared/claude-code";
 import type { UsageRequest } from "../shared/usage-statistics";
 import { claudeCodeProjectDirectory } from "./claude-code-history";
-import { chooseUsageSnapshot, initialUsageParserState, parseUsageRecord, usageLocalDate, type IndexedUsageRequest } from "./usage-statistics-parser";
+import { consumeLines, fingerprint } from "./usage-log-lines";
+import { initialUsageParserState, parseUsageRecord, usageLocalDate, type IndexedUsageRequest, type UsageParserState } from "./usage-statistics-parser";
 import { canonicalWorkspacePath } from "./workspace-path";
 
 export interface ClaudeUsageRunWindow {
@@ -72,28 +73,47 @@ export async function readClaudeUsageRunWindows(dataDir: string): Promise<Claude
   return [...windows.values()];
 }
 
-export function claudeUsageRunMatches(window: ClaudeUsageRunWindow, record: Pick<UsageRequest, "sessionId" | "timestamp" | "filePath">): boolean {
+type UsageIdentity = Pick<UsageRequest, "sessionId" | "timestamp" | "filePath">;
+
+export function claudeUsageRunMatches(window: ClaudeUsageRunWindow, record: UsageIdentity): boolean {
+  return matchesRun(window, record, canonicalWorkspacePath);
+}
+
+function matchesRun(window: ClaudeUsageRunWindow, record: UsageIdentity, canonical: (path: string) => string): boolean {
   if (window.ssh) return false; // Remote ownership is asserted by its live supervisor, never a local path guess.
   const at = Date.parse(record.timestamp), start = Date.parse(window.startedAt), end = Date.parse(window.endedAt ?? window.observedThrough);
   if (![at, start, end].every(Number.isFinite) || end < start || at < start || at > end) return false;
-  const projectRoot = `${canonicalWorkspacePath(resolve(window.configDirectory, "projects"))}/`;
-  if (!canonicalWorkspacePath(resolve(record.filePath)).startsWith(projectRoot)) return false;
+  const projectRoot = `${canonical(resolve(window.configDirectory, "projects"))}/`;
+  if (!canonical(resolve(record.filePath)).startsWith(projectRoot)) return false;
   const id = window.nativeSessionId ?? window.sessionId;
   return record.sessionId === id || record.filePath.replaceAll("\\", "/").includes(`/${id}/subagents/`);
 }
 
+interface TranscriptCache {
+  reconciledWindow?: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+  dev: number;
+  head: string;
+  edge: string;
+  offset: number;
+  dropping: boolean;
+  state: UsageParserState;
+  records: Map<string, IndexedUsageRequest>;
+}
+
 /** Durable, content-free accounting survives history deletion and Coil membership changes. */
 export class ClaudeCodeUsageAccounting {
-  private readonly windows = new Map<string, ClaudeUsageRunWindow>();
   private readonly lastWindowWrite = new Map<string, number>();
   private readonly saved = new Map<string, string>();
   private queue: Promise<void> = Promise.resolve();
-  private readonly cache = new Map<string, { size: number; mtimeMs: number; records: Map<string, IndexedUsageRequest> }>();
+  private readonly cache = new Map<string, TranscriptCache>();
   constructor(private readonly dataDir: string, private readonly log?: (message: string, error?: unknown) => void) {}
 
   start(details: Omit<ClaudeUsageRunWindow, "version" | "windowId" | "observedThrough" | "endedAt">): ClaudeUsageRunWindow {
     const window: ClaudeUsageRunWindow = { ...details, version: 1, windowId: randomUUID(), observedThrough: details.startedAt };
-    this.windows.set(window.windowId, window);
     this.lastWindowWrite.set(window.windowId, Date.parse(window.startedAt));
     this.append("usage-claude-runs.jsonl", window);
     return window;
@@ -102,6 +122,7 @@ export class ClaudeCodeUsageAccounting {
   end(window: ClaudeUsageRunWindow, endedAt = new Date().toISOString()): void {
     if (window.endedAt) return;
     window.endedAt = endedAt; window.observedThrough = endedAt;
+    this.lastWindowWrite.delete(window.windowId);
     this.append("usage-claude-runs.jsonl", window);
   }
 
@@ -131,8 +152,24 @@ export class ClaudeCodeUsageAccounting {
         }
       };
       if (path.endsWith(".jsonl")) await children(join(path.slice(0, -6), "subagents"));
-      for (const file of files) for (const record of await this.readMetadata(file)) {
-        if (claudeUsageRunMatches(window, record)) this.persist({ ...record, origin: "coil", runWindowId: window.windowId });
+      // A transcript can contain thousands of records with the same two paths.
+      // Limit reuse to this capture so a symlink change is seen next time.
+      const paths = new Map<string, string>();
+      const canonical = (path: string) => {
+        const known = paths.get(path);
+        if (known !== undefined) return known;
+        const value = canonicalWorkspacePath(path);
+        paths.set(path, value);
+        return value;
+      };
+      const finalWindow = window.endedAt ? window.windowId : undefined;
+      for (const file of files) {
+        // Resolve before reading. After rotation, realpath may no longer
+        // resolve a /var alias to the same /private/var project directory.
+        const resolved = canonical(resolve(file));
+        for (const record of await this.readMetadata(file, resolved, finalWindow)) {
+          if (matchesRun(window, record, canonical)) this.persist({ ...record, origin: "coil", runWindowId: window.windowId });
+        }
       }
     }).catch((error) => { this.log?.("Claude Code 用量记账失败", error); });
     this.queue = pending;
@@ -164,43 +201,68 @@ export class ClaudeCodeUsageAccounting {
   private persist(record: ClaudeAccountedRequest): void {
     const signature = JSON.stringify([record.inputTokens, record.outputTokens, record.cacheReadTokens, record.cacheWriteTokens, record.complete]);
     if (this.saved.get(record.dedupKey) === signature) return;
-    this.append("usage-claude-requests.jsonl", record);
-    this.saved.set(record.dedupKey, signature);
+    if (this.append("usage-claude-requests.jsonl", record)) this.saved.set(record.dedupKey, signature);
   }
 
-  private append(file: string, value: unknown): void {
+  private append(file: string, value: unknown): boolean {
     try {
       mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
       appendFileSync(join(this.dataDir, file), `${JSON.stringify(value)}\n`, { mode: 0o600 });
-    } catch (error) { this.log?.("无法保存 Claude Code 用量账本", error); }
+      return true;
+    } catch (error) {
+      this.log?.("无法保存 Claude Code 用量账本", error);
+      return false;
+    }
   }
 
-  private async readMetadata(path: string): Promise<IndexedUsageRequest[]> {
-    let info;
-    try { info = await stat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-    const cached = this.cache.get(path);
-    if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return [...cached.records.values()];
-    const records = new Map<string, IndexedUsageRequest>(), state = initialUsageParserState(path, "claude-code");
-    let pending = Buffer.alloc(0), dropping = false;
-    for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) {
-      let offset = 0;
-      while (offset < chunk.length) {
-        const newline = chunk.indexOf(10, offset), end = newline < 0 ? chunk.length : newline;
-        const part = chunk.subarray(offset, end);
-        if (!dropping) {
-          if (pending.length + part.length > 8 * 1024 * 1024) { pending = Buffer.alloc(0); dropping = true; }
-          else pending = pending.length ? Buffer.concat([pending, part]) : Buffer.from(part);
-        }
-        if (newline < 0) break;
-        if (!dropping) {
-          try { parseUsageRecord(JSON.parse(pending.toString("utf8")), state, path, records); } catch { /* Skip malformed metadata. */ }
-        }
-        pending = Buffer.alloc(0); dropping = false; offset = newline + 1;
-      }
+  private async readMetadata(path: string, resolved: string, finalWindow?: string): Promise<Iterable<IndexedUsageRequest>> {
+    // Pin the inode for stat, both fingerprints and parsing. A rename or
+    // unlink mid-read must not discard completed records or mix files.
+    let file;
+    try { file = await open(resolved, "r"); } catch (error) {
+      this.cache.delete(path);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
     }
-    const selected = new Map<string, IndexedUsageRequest>();
-    for (const row of records.values()) selected.set(row.dedupKey, chooseUsageSnapshot(selected.get(row.dedupKey), row));
-    this.cache.set(path, { size: info.size, mtimeMs: info.mtimeMs, records: selected });
-    return [...selected.values()];
+    try { return await this.readTranscript(file, path, finalWindow); }
+    finally { await file.close(); }
+  }
+
+  private async readTranscript(file: FileHandle, path: string, finalWindow?: string): Promise<Iterable<IndexedUsageRequest>> {
+    const info = await file.stat();
+    const cached = this.cache.get(path);
+    // An in-place edit to the middle may preserve both fingerprints.
+    // Reconcile once on exit, including when the last live read saw the same size.
+    const sameFile = cached && cached.ino === info.ino && cached.dev === info.dev
+      && (!finalWindow || cached.reconciledWindow === finalWindow);
+    if (sameFile && cached.size === info.size && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs) {
+      return cached.records.values();
+    }
+
+    // Same append checks as the usage index. A replaced or compacted transcript
+    // must start with fresh parser state, even if its new size is larger.
+    const append = sameFile && info.size > cached.size
+      && cached.head === await fingerprint(file, 0, Math.min(128, cached.size))
+      && cached.edge === await fingerprint(file, Math.max(0, cached.size - 128), Math.min(128, cached.size));
+    const state = append ? cached.state : initialUsageParserState(path, "claude-code");
+    const records = append ? cached.records : new Map<string, IndexedUsageRequest>();
+    // Capture runs on a serialized queue. Invalidate first so a read error
+    // cannot leave partially parsed records attached to the old offset.
+    this.cache.delete(path);
+    const tail = await consumeLines(path, append ? cached.offset : 0, info.size - 1, Buffer.alloc(0),
+      append ? cached.dropping : false, (line) => {
+        try { parseUsageRecord(JSON.parse(line.toString("utf8")), state, path, records); }
+        catch { /* Skip malformed metadata. */ }
+      }, () => { /* Ignore an oversized record until its newline. */ }, undefined, file);
+    // Keep only an offset, never a fragment of a prompt. A partial line is
+    // reread when it grows and becomes eligible only after its newline.
+    const length = Math.min(128, info.size);
+    this.cache.set(path, {
+      size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, dev: info.dev,
+      head: await fingerprint(file, 0, length), edge: await fingerprint(file, info.size - length, length),
+      reconciledWindow: finalWindow,
+      offset: info.size - tail.pending.length, dropping: tail.dropping, state, records,
+    });
+    return records.values();
   }
 }
