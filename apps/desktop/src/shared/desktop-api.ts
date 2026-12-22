@@ -1,3 +1,4 @@
+import type { FeatureId } from "@coilcoil/runtime-protocol/feature-catalog";
 import type {
   DiagnosticLogBatch,
   BrowserElementSnapshot,
@@ -620,6 +621,8 @@ export interface CoilCoilDesktopApi extends ClaudeCodeDesktopAPI, SshFilesDeskto
    * Renderer 会看到 blur，而窗口其实还在用。
    */
   onWindowFocusChange(listener: (focused: boolean) => void): () => void;
+  /** Count one deliberate use of a feature by the person at this client. Never call it from an effect that runs on its own. */
+  recordFeatureUse(feature: FeatureId): void;
   /** Hand Renderer entries to the process that owns the log file. */
   writeDiagnostics(batch: DiagnosticLogBatch): void;
   /** Show the log in the file manager and return its path. */

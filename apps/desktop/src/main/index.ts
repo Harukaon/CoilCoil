@@ -33,6 +33,7 @@ import type {
 import { appIconPath } from "./app-icon";
 import { macPermissions, openPermissionSettings } from "./mac-permissions";
 import { ComputerUseHost } from "./computer-use";
+import { FEATURE_USAGE_CHANNEL, FEATURE_USAGE_DIRECTORY, featureUsageEnabled, FeatureUsageStore } from "./feature-usage";
 import { BUBBLE_OPEN_SESSION_CHANNEL, setupBubbleWindow } from "./bubble-window.js";
 import { testMcpConnection } from "./mcp-connection-test.js";
 import { BrowserRuntimeManager } from "./browser-runtime";
@@ -97,6 +98,19 @@ const APP_VERSION_CHANNEL = "app:version";
 let usageStatistics: UsageStatisticsService | undefined;
 function globalUsageStatistics(): UsageStatisticsService {
   return usageStatistics ??= new UsageStatisticsService({ dataDir: app.getPath("userData") });
+}
+let featureUsageStore: FeatureUsageStore | undefined;
+/** Undefined in development, which shares the real user data; see featureUsageEnabled. */
+function featureUsage(): FeatureUsageStore | undefined {
+  if (!featureUsageEnabled({
+    packaged: app.isPackaged,
+    ownDataDirectory: app.commandLine.hasSwitch("user-data-dir"),
+    requested: process.env.COILCOIL_FEATURE_USAGE === "1",
+  })) return undefined;
+  return featureUsageStore ??= new FeatureUsageStore({
+    dir: join(app.getPath("userData"), FEATURE_USAGE_DIRECTORY),
+    onError: (error) => diagnosticLog().error("feature-usage", "write_failed", error),
+  });
 }
 const PICK_DIRECTORY_CHANNEL = "dialog:pick-directory";
 const WINDOW_MINIMUM_WIDTH_CHANNEL = "window:minimum-width";
@@ -594,6 +608,10 @@ class RuntimeBridge {
   private readonly browserSessionIds = new Map<string, string>();
 
   private broadcast = (runtimeId: string | undefined, event: RuntimeEventEnvelope["event"]): void => {
+    if (event.type === "feature_used") {
+      featureUsage()?.record(event.feature, "auto");
+      return;
+    }
     // 浏览器按会话分，一个会话一批标签页；cookie 仍按工作区分。每个会话在哪个工作区，
     // 只有快照说得清：用会话 id 记下它的工作区，它的 Agent 在后台开的标签页才会落在
     // 那个工作区的 cookie jar 里——界面切到别处也不影响。
@@ -704,6 +722,7 @@ function remoteController(): RemoteAccessController {
       }
       if (channel === MCP_TEST_CHANNEL) return testMcpConnection(args[0] as McpConnectionTestInput);
       if (channel === APP_VERSION_CHANNEL) return app.getVersion();
+      if (channel === FEATURE_USAGE_CHANNEL) return featureUsage()?.record(args[0], "web");
       if (Object.values(USAGE_STATISTICS_CHANNELS).includes(channel as typeof USAGE_STATISTICS_CHANNELS[keyof typeof USAGE_STATISTICS_CHANNELS])) {
         return dispatchUsageStatistics(globalUsageStatistics(), channel, args);
       }
@@ -881,6 +900,7 @@ function popupGuestContextMenu(guest: Electron.WebContents, window: BrowserWindo
       enabled: item.enabled,
       click: () => {
         if (guest.isDestroyed() || !item.action) return;
+        if (item.action === "inspect") featureUsage()?.record("browser.inspect", "desktop");
         runContextMenuAction(item.action, menuParams, {
           copyToClipboard: (text) => clipboard.writeText(text),
           copyImageAt: (x, y) => guest.copyImageAt(x, y),
@@ -1441,6 +1461,8 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle(WINDOW_IS_MAXIMIZED_CHANNEL, (event) => senderWindow(event)?.isMaximized() ?? false);
 
+  ipcMain.on(FEATURE_USAGE_CHANNEL, (_event, feature: unknown) => { featureUsage()?.record(feature, "desktop"); });
+
   ipcMain.on(DIAGNOSTIC_LOG_CHANNEL, (_event, batch: DiagnosticLogBatch) => {
     if (!Array.isArray(batch?.entries)) return;
     diagnosticLog().writeEntries(batch.entries);
@@ -1468,6 +1490,7 @@ app.whenReady().then(async () => {
     }
   });
   await createWindow();
+  void featureUsage()?.start();
   scheduleUpdateChecks();
   // Resolved before the first spawn so the runtime never starts a session on a
   // direct connection it will lose the moment another tunnel takes the route.
@@ -1527,6 +1550,7 @@ app.on("before-quit", (event) => {
   remoteAccess = undefined;
   runtime.stop();
   usageStatistics?.dispose();
+  featureUsageStore?.dispose();
   void Promise.all([...browserShutdowns, claudeShutdown]).then(() => diagnosticLog().flush()).finally(() => app.quit());
 });
 

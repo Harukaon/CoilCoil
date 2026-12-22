@@ -19,6 +19,7 @@
  *
  * 函数保持纯粹，不 import electron，方便单测。
  */
+import { markEmbeddedClient } from "./embedded-client";
 
 /**
  * 品牌列表里那个故意写得很怪的占位项（Chromium 管它叫 GREASE），用来防止站点写死
@@ -210,7 +211,7 @@ export interface UserAgentSession {
   getUserAgent(): string;
   setUserAgent(userAgent: string, acceptLanguages?: string): void;
   webRequest?: {
-    onBeforeSendHeaders(listener: (details: { requestHeaders: Record<string, string> }, callback: (response: { requestHeaders: Record<string, string> }) => void) => void): void;
+    onBeforeSendHeaders(listener: (details: { url?: string; requestHeaders: Record<string, string> }, callback: (response: { requestHeaders: Record<string, string> }) => void) => void): void;
   };
 }
 
@@ -247,6 +248,7 @@ export function configureBrowserIdentity(ses: UserAgentSession, runtime: {
       // 站点自己点名要的高熵提示、以及 Chromium 已经填好的，都不覆盖。
       if (!Object.keys(requestHeaders).some((key) => key.toLowerCase() === name)) requestHeaders[name] = value;
     }
+    markEmbeddedClient(details.url, requestHeaders);
     callback({ requestHeaders });
   });
   return override;

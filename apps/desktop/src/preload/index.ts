@@ -317,6 +317,7 @@ const api: CoilCoilDesktopApi = {
     ipcRenderer.on(WINDOW_FOCUS_CHANNEL, handler);
     return () => ipcRenderer.removeListener(WINDOW_FOCUS_CHANNEL, handler);
   },
+  recordFeatureUse: (feature: string) => ipcRenderer.send("feature-usage:record", feature),
   /** Fire-and-forget: logging must never be able to stall the Renderer. */
   writeDiagnostics: (batch: DiagnosticLogBatch) => ipcRenderer.send(DIAGNOSTIC_LOG_CHANNEL, batch),
   revealDiagnostics: () => ipcRenderer.invoke(DIAGNOSTIC_REVEAL_CHANNEL) as Promise<string>,

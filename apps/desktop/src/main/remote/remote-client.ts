@@ -9,6 +9,7 @@ export const REMOTE_INVOKE_CHANNELS = [
   "mcp:test-connection",
   "runtime:request",
   "app:version",
+  "feature-usage:record",
   "usage-statistics:get",
   "usage-statistics:add-root",
   "usage-statistics:remove-root",
@@ -355,6 +356,7 @@ export function bridgeScript(platform: DesktopPlatform): string {
     onClaudeCodeTerminalState: subscribe("claude-code:state"),
     onClaudeCodeTerminalData: subscribe("claude-code:data"),
 
+    recordFeatureUse: function (feature) { invoke("feature-usage:record", [feature]).catch(function () {}); },
     revealDiagnostics: function () { return invoke("diagnostics:reveal", []); },
     writeDiagnostics: function (batch) { void invoke("diagnostics:log", [batch]); },
     getRemoteAccess: function () { return invoke("remote:get", []); },

@@ -9,12 +9,14 @@ import { isTrustedAddress, RemoteAuth } from "./remote-auth";
 import { bridgeScript, pairingPage, REMOTE_INVOKE_CHANNELS } from "./remote-client";
 import { previewVideoRequest } from "../file-preview";
 import { REMOTE_VIDEO_PREFIX } from "../video-preview";
+import { isEmbeddedClient, REMOTE_WS_PATH } from "../embedded-client";
+import { FEATURE_USAGE_CHANNEL } from "../feature-usage";
 
 const COOKIE = "coilcoil_remote";
 const BRIDGE_PATH = "/__remote/bridge.js";
 const PAIR_PATH = "/__remote/pair";
 const SIGN_IN_PATH = "/__remote/sign-in";
-const WS_PATH = "/__remote/ws";
+const WS_PATH = REMOTE_WS_PATH;
 /** Close code the client reads as "someone else took over", not "reconnect". */
 const DISPLACED_CODE = 4000;
 
@@ -142,7 +144,7 @@ export class RemoteServer {
         socket.destroy();
         return;
       }
-      sockets.handleUpgrade(request, socket, head, (client) => this.accept(client, isLoopbackAddress(request.socket.remoteAddress)));
+      sockets.handleUpgrade(request, socket, head, (client) => this.accept(client, isLoopbackAddress(request.socket.remoteAddress), isEmbeddedClient(request.headers)));
     });
 
     await new Promise<void>((ready, failed) => {
@@ -164,7 +166,7 @@ export class RemoteServer {
     return address;
   }
 
-  private accept(client: WebSocket, loopback: boolean): void {
+  private accept(client: WebSocket, loopback: boolean, embedded: boolean): void {
     // 本机回环（桌面 dev 页、7789 浏览器版）多端共存：都是同一台机器的同一双手，
     // 不互踢。非回环（手机/远端）仍一次只留一个，新连接踢掉旧的，丢了被人捡到
     // 也顶不掉正在用的那一台。
@@ -194,6 +196,8 @@ export class RemoteServer {
         client.send(JSON.stringify({ id, ok: false, error: `远程会话不支持 ${channel}。` }));
         return;
       }
+      // The app opened inside its own browser is nearly always the AI testing it, not a person using it.
+      if (embedded && channel === FEATURE_USAGE_CHANNEL) return;
       const args = Array.isArray(frame.args) ? frame.args : [];
       const reply = (value: unknown): void => {
         if (this.clients.has(client) && client.readyState === client.OPEN) client.send(JSON.stringify(value));
