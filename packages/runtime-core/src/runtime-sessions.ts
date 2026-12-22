@@ -608,6 +608,7 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
     const active: ActiveSession = {
       ...(role ? { role } : {}),
       ...(origin ? { origin } : {}),
+      openedAt: Date.now(),
       cwd,
       session: created.session,
       unsubscribe: () => undefined,

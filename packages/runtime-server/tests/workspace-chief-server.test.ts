@@ -3,10 +3,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { CoilCoilRuntime, CoilCoilRuntimeOptions, WorkspaceChiefHost, WorkspaceChiefWatchEvent } from "@coilcoil/runtime-core";
+import type { BackgroundWork, CoilCoilRuntime, CoilCoilRuntimeOptions, WorkspaceChiefHost, WorkspaceChiefWatchEvent } from "@coilcoil/runtime-core";
 import type { RuntimeEvent, RuntimeWireMessage, SessionSnapshot, SessionSummary } from "@coilcoil/runtime-protocol";
 import { RuntimeServer } from "../src/index.js";
-import { summarizeSettledSnapshot } from "../src/workspace-chief-host.js";
+import { summarizeSettledSnapshot, type WorkspaceChiefStopResult } from "../src/workspace-chief-host.js";
 
 const EMPTY_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 
@@ -18,6 +18,10 @@ class ChiefFakeRuntime {
   readonly titles: string[] = [];
   disposed = false;
   openCount = 0;
+  abortCalls = 0;
+  /** What stopping a running turn does here; unset leaves the turn untouched. */
+  onAbort?: () => { aborted: boolean; aborting: boolean; cancelledQueue: number };
+  background: BackgroundWork = { monitors: [], terminals: [], subagents: [] };
 
   constructor(
     private readonly ordinal: number,
@@ -242,12 +246,16 @@ class ChiefFakeRuntime {
   }
 
   async abort(): Promise<{ aborted: boolean; aborting: boolean; cancelledQueue: number }> {
+    this.abortCalls += 1;
+    if (this.onAbort) return this.onAbort();
     if (this.snapshotValue?.backgroundWait?.waiting) {
       this.leaveBackgroundWait();
       return { aborted: true, aborting: false, cancelledQueue: 0 };
     }
     return { aborted: false, aborting: false, cancelledQueue: 0 };
   }
+
+  async workAfterStop(): Promise<BackgroundWork> { return this.background; }
 
   finishTurn(replyText: string, status: "succeeded" | "failed" | "aborted" = "succeeded"): void {
     if (this.snapshotValue) {
@@ -1124,4 +1132,179 @@ test("regression: worker suspended in backgroundWait (terminal await) must not s
   assert.equal(abortEvents.length, 1);
   assert.equal(abortEvents[0].status, "aborted");
   assert.match(abortEvents[0].reason, /后台等待已手动停止/);
+});
+
+async function stopFixture(t: test.TestContext, chiefStopTimeoutMs?: number) {
+  const root = mkdtempSync(join(tmpdir(), "coilcoil-chief-stop-"));
+  const workspace = join(root, "feedmob");
+  const elsewhere = join(root, "other");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(elsewhere, { recursive: true });
+  const now = "2026-12-22T00:00:00.000Z";
+  const session = (id: string, cwd: string): SessionSummary => {
+    const path = join(root, `${id}.jsonl`);
+    writeFileSync(path, `${JSON.stringify({ type: "session", id, cwd, timestamp: now })}\n`, "utf8");
+    return { id, path, cwd, title: id, createdAt: now, updatedAt: now, messageCount: 0 };
+  };
+  const store = {
+    persisted: [session("w-1", workspace), session("w-other", elsewhere)],
+    archived: [] as SessionSummary[],
+    chiefCreateCount: 0,
+    restoredPaths: [] as string[],
+  };
+  const runtimes: ChiefFakeRuntime[] = [];
+  let seq = 0;
+  const server = new RuntimeServer({ agentDir: join(root, "agent"), sessionDir: join(root, "sessions") }, () => undefined, {
+    backgroundWaitWakeGraceMs: 50,
+    chiefStopTimeoutMs,
+    createRuntimeId: () => `rt-${++seq}`,
+    createRuntime: (opts) => {
+      const fake = new ChiefFakeRuntime(runtimes.length, opts, store);
+      runtimes.push(fake);
+      return fake as unknown as CoilCoilRuntime;
+    },
+  });
+  t.after(async () => { await server.dispose(); rmSync(root, { recursive: true, force: true }); });
+  const chief = (await server.handle({ id: "chief", command: { type: "open_workspace_chief", cwd: workspace } })).result as SessionSnapshot;
+  const host = runtimes[0].chiefHost!;
+  const stop = (options: { sessionId?: string; sessionPath?: string; message?: string }) =>
+    host.stopSession(workspace, options) as Promise<WorkspaceChiefStopResult>;
+  /** Give the worker a job and return its runtime, addressable like the interface does. */
+  const start = async () => {
+    await host.sendToSession(workspace, { sessionId: "w-1", message: "干活" });
+    const index = runtimes.findIndex((runtime) => runtime.snapshotValue?.session.id === "w-1");
+    return { worker: runtimes[index]!, runtimeId: `rt-${index}` };
+  };
+  const watch = async (repeat = false) => {
+    const events: WorkspaceChiefWatchEvent[] = [];
+    await host.watchSession(workspace, {
+      watcherId: chief.runtimeId!, monitorId: "smon-stop", sessionId: "w-1", repeat, onEvent: (event) => events.push(event),
+    });
+    return events;
+  };
+  return { server, workspace, elsewhere, runtimes, chief, host, stop, start, watch };
+}
+
+/** A stop that lands a little later, on a turn whose last reply looks like an ordinary one. */
+const stopsSoon = (worker: ChiefFakeRuntime, cancelledQueue = 0) => () => {
+  setTimeout(() => worker.finishTurn("正在跑长命令"), 20);
+  return { aborted: true, aborting: true, cancelledQueue };
+};
+
+test("chief stop confirms the turn ended, tells watchers it was interrupted, and reports what survives", async (t) => {
+  const { stop, start, watch, host, workspace } = await stopFixture(t);
+  const { worker } = await start();
+  const events = await watch();
+  worker.onAbort = stopsSoon(worker, 2);
+  worker.background = { monitors: ["等构建"], terminals: ["npm run dev"], subagents: [] };
+  const result = await stop({ sessionId: "w-1" });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.session.running, false);
+  assert.equal(result.returnedMessages, 2);
+  assert.deepEqual(result.stillRunning, worker.background);
+  assert.equal(result.message, undefined);
+  assert.deepEqual(events.map((event) => [event.status, event.reason]), [["aborted", "子会话本轮已中断"]]);
+  assert.equal(worker.prompts.length, 1);
+  const listed = await host.listSessions(workspace, { status: "running" }) as { sessions: unknown[] };
+  assert.equal(listed.sessions.length, 0);
+});
+
+test("chief stop with a message starts a new turn only after the old one ended, and watchers never mix them up", async (t) => {
+  const { stop, start, watch } = await stopFixture(t);
+  const { worker } = await start();
+  const events = await watch(true);
+  let promptsWhenEnded = -1;
+  worker.onAbort = () => {
+    setTimeout(() => { promptsWhenEnded = worker.prompts.length; worker.finishTurn("旧任务"); }, 20);
+    return { aborted: true, aborting: true, cancelledQueue: 0 };
+  };
+  const result = await stop({ sessionId: "w-1", message: "停下，撤掉刚才的改动" });
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(result.message, { status: "sent" });
+  assert.equal(result.session.running, true);
+  assert.equal(promptsWhenEnded, 1, "the message must not reach the old turn");
+  assert.match(worker.prompts[1], /撤掉刚才的改动/);
+  assert.deepEqual(events.map((event) => event.status), ["aborted"], "the new turn is still running");
+  worker.finishTurn("已撤掉");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events.map((event) => event.status), ["aborted", "completed"]);
+  assert.equal(events[1].preview, "已撤掉");
+});
+
+test("chief stop never claims an unconfirmed stop and withholds the message", async (t) => {
+  const { stop, start, watch } = await stopFixture(t, 40);
+  const { worker } = await start();
+  const events = await watch();
+  worker.onAbort = () => ({ aborted: true, aborting: true, cancelledQueue: 0 });
+  const slow = await stop({ sessionId: "w-1", message: "换个方向" });
+  assert.equal(slow.status, "stopping");
+  assert.equal(slow.session.running, true);
+  assert.equal(slow.stillRunning, undefined);
+  assert.equal(slow.message?.status, "not_sent");
+  assert.equal(worker.prompts.length, 1);
+  // The stop lands after the wait gave up: it is still an interruption.
+  worker.finishTurn("晚到的结束");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events.map((event) => event.status), ["aborted"]);
+
+  const again = await start();
+  const laterEvents = await watch();
+  again.worker.onAbort = undefined;
+  const refused = await stop({ sessionId: "w-1" });
+  assert.equal(refused.status, "failed");
+  again.worker.finishTurn("自己跑完");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(laterEvents.map((event) => event.status), ["completed"], "a stop that did nothing must not mark the turn");
+});
+
+test("chief stop leaves idle and unopened sessions alone, and refuses the chief and other workspaces", async (t) => {
+  const { stop, start, runtimes, chief, host, workspace, elsewhere, server } = await stopFixture(t);
+  const before = runtimes.length;
+  const unopened = await stop({ sessionId: "w-1" });
+  assert.equal(unopened.status, "not_running");
+  assert.equal(runtimes.length, before, "stopping must not open the session");
+
+  const { worker } = await start();
+  worker.finishTurn("完成");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await stop({ sessionId: "w-1" })).status, "not_running");
+  assert.equal(worker.abortCalls, 0);
+  const redirected = await stop({ sessionId: "w-1", message: "接着做" });
+  assert.equal(redirected.status, "not_running");
+  assert.equal(redirected.message?.status, "sent");
+  assert.equal(worker.prompts.length, 2);
+
+  await server.handle({ id: "other", command: { type: "open_session", cwd: elsewhere, sessionPath: join(elsewhere, "..", "w-other.jsonl") } });
+  for (const target of [
+    { sessionId: chief.session.id }, { sessionPath: chief.session.path },
+    { sessionId: "w-other" }, { sessionPath: join(elsewhere, "..", "w-other.jsonl") },
+  ]) await assert.rejects(host.stopSession(workspace, target), /不能停止总管自身或其他工作区/);
+  assert.ok(runtimes.filter((runtime) => runtime !== worker).every((runtime) => runtime.abortCalls === 0));
+});
+
+test("chief stop ends a worker suspended on background work without dropping a repeating watch", async (t) => {
+  const { stop, start, watch } = await stopFixture(t);
+  const { worker } = await start();
+  const events = await watch(true);
+  worker.enterBackgroundWait();
+  const result = await stop({ sessionId: "w-1", message: "别等了" });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.message?.status, "sent");
+  assert.deepEqual(events.map((event) => event.status), ["aborted"]);
+  worker.finishTurn("好");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events.map((event) => event.status), ["aborted", "completed"]);
+});
+
+test("the stop button reports an interruption too, even when the next message follows at once", async (t) => {
+  const { server, start, watch } = await stopFixture(t);
+  const { worker, runtimeId } = await start();
+  const events = await watch();
+  worker.onAbort = () => ({ aborted: true, aborting: true, cancelledQueue: 0 });
+  const reply = await server.handle({ id: "stop", runtimeId, command: { type: "abort" } });
+  assert.deepEqual(reply.result, { aborted: true, aborting: true, cancelledQueue: 0 });
+  worker.finishTurn("旧任务");
+  await worker.prompt("新任务");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events.map((event) => event.status), ["aborted"]);
 });

@@ -39,3 +39,4 @@ export type { CoilCoilRuntimeOptions } from "./runtime-state.js";
 export { CoilCoilRuntime } from "./runtime.js";
 export { shrinkSessionImage } from "./session-image.js";
 export { gitStatus, parseCommitRefs, parseGitLog, parseGitStatus, parseNameStatus, runGitAction } from "./git-workspace.js";
+export type { BackgroundWork } from "./runtime-abort.js";

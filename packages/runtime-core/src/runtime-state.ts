@@ -79,6 +79,8 @@ export interface ActiveSession {
   compactionFailure?: { message: string; at: number };
   role?: SessionRole;
   origin?: SessionOrigin;
+  /** When this runtime opened the session; anything recorded earlier belongs to a runtime that is gone. */
+  openedAt?: number;
   cwd: string;
   session: AgentSession;
   unsubscribe: () => void;

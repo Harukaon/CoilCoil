@@ -33,6 +33,7 @@ import {
   createWorkspaceChiefHost,
   resolveWorkerSessionTarget,
   type WorkspaceChiefSessionItem,
+  type WorkspaceChiefStopResult,
 } from "./workspace-chief-host.js";
 
 type WireSink = (message: RuntimeWireMessage) => void;
@@ -53,9 +54,19 @@ export interface RuntimeServerDependencies {
   createRuntime?: RuntimeFactory;
   createRuntimeId?: () => string;
   backgroundWaitWakeGraceMs?: number;
+  chiefStopTimeoutMs?: number;
 }
 
 const DEFAULT_BACKGROUND_WAIT_WAKE_GRACE_MS = 1_500;
+/** Leaves room inside the chief's own 30 s request limit to report back and deliver a follow-up message. */
+const DEFAULT_CHIEF_STOP_TIMEOUT_MS = 20_000;
+
+/** A turn that was asked to stop, until its end has been reported. */
+interface StoppedTurn {
+  reason: string;
+  ended: Promise<void>;
+  end(): void;
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -169,8 +180,9 @@ export class RuntimeServer {
   /** 还有监控在跑的会话。它们看着空闲，但回收会连监控一起关掉。 */
   private readonly monitoringRuntimes = new Set<string>();
   private readonly wakingWaitWorkers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly abortedWaitWorkers = new Set<string>();
+  private readonly stoppedTurns = new Map<string, StoppedTurn>();
   private readonly backgroundWaitWakeGraceMs: number;
+  private readonly chiefStopTimeoutMs: number;
   private readonly memoryBusyRuntimes = new Set<string>();
   private readonly subagentBusyRuntimes = new Set<string>();
   private readonly dirtyRuntimes = new Set<string>();
@@ -206,11 +218,13 @@ export class RuntimeServer {
     this.createRuntime = dependencies.createRuntime ?? ((runtimeOptions) => new CoilCoilRuntime(runtimeOptions));
     this.createRuntimeId = dependencies.createRuntimeId ?? randomUUID;
     this.backgroundWaitWakeGraceMs = dependencies.backgroundWaitWakeGraceMs ?? DEFAULT_BACKGROUND_WAIT_WAKE_GRACE_MS;
+    this.chiefStopTimeoutMs = dependencies.chiefStopTimeoutMs ?? DEFAULT_CHIEF_STOP_TIMEOUT_MS;
     this.workspaceChiefHost = createWorkspaceChiefHost({
       listWorkerSessions: (cwd, includeArchived) => this.listWorkerSessionsForChief(cwd, includeArchived),
       resolveLiveWorkerSession: (cwd, target) => this.resolveLiveWorkerSessionForChief(cwd, target),
       createWorkerSession: (cwd, opts) => this.createWorkerSessionForChief(cwd, opts),
       sendToWorkerSession: (cwd, opts) => this.sendToWorkerSessionForChief(cwd, opts),
+      stopWorkerSession: (cwd, opts) => this.stopWorkerSessionForChief(cwd, opts),
       archiveWorkerSessions: (cwd, opts) => this.archiveOrRestoreWorkerSessionsForChief("archive", cwd, opts),
       restoreWorkerSessions: (cwd, opts) => this.archiveOrRestoreWorkerSessionsForChief("restore", cwd, opts),
       isSessionRunning: (sessionPath) => this.isWorkerPathRunning(sessionPath),
@@ -321,14 +335,17 @@ export class RuntimeServer {
       const wasRunning = this.runningRuntimes.has(runtimeId);
       if (event.running) {
         this.clearWakingWaitWorker(runtimeId);
-        this.abortedWaitWorkers.delete(runtimeId);
+        // A stop never carries over to a turn that starts after it.
+        if (!wasRunning && !event.aborting) this.forgetStoppedTurn(runtimeId);
         this.runningRuntimes.add(runtimeId);
       } else {
         this.runningRuntimes.delete(runtimeId);
         // When a worker suspends via `terminal(await)` / `monitor(wait)`, its
         // Pi turn ends (`run_state: false`) while `backgroundWait` is active.
         // That is a suspended continuation, NOT final completion.
-        if (wasRunning && !this.backgroundWaitRuntimes.has(runtimeId)) {
+        // A snapshot taken while a stop was settling may already have cleared the
+        // running flag; the stop itself is still owed its report.
+        if ((wasRunning || this.stoppedTurns.has(runtimeId)) && !this.backgroundWaitRuntimes.has(runtimeId)) {
           this.notifyWorkerSettled(runtimeId);
         }
         this.retireExcessIdleRuntimes(runtimeId);
@@ -341,19 +358,12 @@ export class RuntimeServer {
     if (runtimeId && event.type === "background_wait_updated") {
       if (event.backgroundWait.waiting) {
         this.clearWakingWaitWorker(runtimeId);
-        this.abortedWaitWorkers.delete(runtimeId);
         this.backgroundWaitRuntimes.add(runtimeId);
       } else {
         const wasWaiting = this.backgroundWaitRuntimes.delete(runtimeId);
         if (wasWaiting && !this.runningRuntimes.has(runtimeId)) {
-          if (this.abortedWaitWorkers.delete(runtimeId)) {
-            const sessionPath = this.runtimePaths.get(runtimeId);
-            if (sessionPath) {
-              this.sessionWatchHub.notifyRemoved(sessionPath, "目标子会话的后台等待已手动停止");
-            }
-          } else {
-            this.scheduleBackgroundWaitWakeGrace(runtimeId);
-          }
+          if (this.stoppedTurns.has(runtimeId)) this.notifyWorkerSettled(runtimeId);
+          else this.scheduleBackgroundWaitWakeGrace(runtimeId);
         }
         this.retireExcessIdleRuntimes(runtimeId);
       }
@@ -520,7 +530,7 @@ export class RuntimeServer {
     this.backgroundWaitRuntimes.delete(runtimeId);
     this.monitoringRuntimes.delete(runtimeId);
     this.clearWakingWaitWorker(runtimeId);
-    this.abortedWaitWorkers.delete(runtimeId);
+    this.forgetStoppedTurn(runtimeId);
     this.pinnedUnflushedRuntimes.delete(runtimeId);
     this.sessionWatchHub.unwatch(runtimeId);
     if (wasRunning && sessionPath) {
@@ -656,21 +666,25 @@ export class RuntimeServer {
     const cached = this.runtimeSnapshots.get(runtimeId);
     if (!runtime || cached?.session.role === "chief") return;
     if (this.backgroundWaitRuntimes.has(runtimeId) || this.wakingWaitWorkers.has(runtimeId)) return;
+    const stopped = this.stoppedTurns.get(runtimeId);
+    this.stoppedTurns.delete(runtimeId);
     this.settlingWorkers.add(runtimeId);
     const deliver = (snapshot: SessionSnapshot | undefined): void => {
       this.settlingWorkers.delete(runtimeId);
-      if (
-        !snapshot
-        || snapshot.running
+      stopped?.end();
+      if (!snapshot || snapshot.session.role === "chief") return;
+      // A stopped turn is over even when the next one has already begun, and
+      // that next one must not be what its watchers hear about.
+      if (!stopped && (
+        snapshot.running
         || snapshot.backgroundWait?.waiting
         || this.runningRuntimes.has(runtimeId)
         || this.backgroundWaitRuntimes.has(runtimeId)
         || this.wakingWaitWorkers.has(runtimeId)
-        || snapshot.session.role === "chief"
-      ) {
+      )) {
         return;
       }
-      const delivered = this.sessionWatchHub.notifySettled(snapshot);
+      const delivered = this.sessionWatchHub.notifySettled(snapshot, stopped?.reason);
       if (delivered > 0) {
         this.log.info("workspace-chief", "watch_notified", {
           targetSessionId: snapshot.session.id,
@@ -684,6 +698,40 @@ export class RuntimeServer {
       () => runtime.snapshot(),
       (snapshot) => this.decorateSnapshot(runtimeId, snapshot),
     ).then(deliver, () => deliver(cached ? { ...cached, running: false } : undefined));
+  }
+
+  private forgetStoppedTurn(runtimeId: string): void {
+    this.stoppedTurns.get(runtimeId)?.end();
+    this.stoppedTurns.delete(runtimeId);
+  }
+
+  /** The one way a conversation is stopped, whether by the stop button or by the workspace chief. */
+  private async abortTurn(runtime: CoilCoilRuntime): Promise<{ aborted: boolean; aborting: boolean; cancelledQueue: number; ended?: Promise<void> }> {
+    const runtimeId = [...this.runtimes].find(([, candidate]) => candidate === runtime)?.[0];
+    let turn: StoppedTurn | undefined;
+    if (runtimeId && this.runtimeSnapshots.get(runtimeId)?.session.role !== "chief"
+      && (this.runningRuntimes.has(runtimeId) || this.backgroundWaitRuntimes.has(runtimeId) || this.wakingWaitWorkers.has(runtimeId))) {
+      turn = this.stoppedTurns.get(runtimeId);
+      if (!turn) {
+        let end = (): void => undefined;
+        const ended = new Promise<void>((resolveEnded) => { end = resolveEnded; });
+        const suspended = !this.runningRuntimes.has(runtimeId);
+        turn = { reason: suspended ? "目标子会话的后台等待已手动停止" : "子会话本轮已中断", ended, end };
+        this.stoppedTurns.set(runtimeId, turn);
+      }
+    }
+    // Nothing was stopped: however that turn ends, it was not interrupted.
+    const discard = (): void => {
+      if (runtimeId && turn && this.stoppedTurns.get(runtimeId) === turn) this.forgetStoppedTurn(runtimeId);
+    };
+    try {
+      const result = await runtime.abort();
+      if (!result.aborted && !result.aborting) discard();
+      return { ...result, ended: turn?.ended };
+    } catch (error) {
+      discard();
+      throw error;
+    }
   }
 
   private assertSessionAvailable(sessionPath: string): string {
@@ -1212,7 +1260,7 @@ export class RuntimeServer {
         accepted: false,
         running: true,
         session: { ...target, running: true },
-        message: "目标会话当前正在运行中，未发送以避免打断进行中的轮次。如确认需要排队投递，请明确传 queue: true。",
+        message: "目标会话当前正在运行中，未发送以避免打断进行中的轮次。要让它停下或改变方向，请用 stop（可附 message）；如确认需要排队投递，请明确传 queue: true。",
       };
     }
     const worker = existingId && this.runtimes.has(existingId)
@@ -1231,6 +1279,82 @@ export class RuntimeServer {
       accepted: true,
       queued: wasBusy,
       session: { ...target, running: true },
+    };
+  }
+
+  /** Stop a live worker and report only what was confirmed. */
+  private async stopWorkerTurn(runtimeId: string): Promise<Omit<WorkspaceChiefStopResult, "session" | "message">> {
+    const runtime = this.runtimeById(runtimeId);
+    // Between two rounds of a goal nothing is running, but the next round is coming.
+    const busy = (snapshot: SessionSnapshot): boolean => snapshot.running || snapshot.goal?.status === "running"
+      || snapshot.backgroundWait?.waiting === true;
+    if (!busy(await runtime.snapshot()) && !this.wakingWaitWorkers.has(runtimeId)) {
+      return { status: "not_running", returnedMessages: 0, stillRunning: await runtime.workAfterStop() };
+    }
+    const { aborted, aborting, cancelledQueue, ended } = await this.abortTurn(runtime);
+    if (!aborted && !aborting) {
+      return busy(await runtime.snapshot())
+        ? { status: "failed", reason: "会话没有响应停止，仍在运行", returnedMessages: cancelledQueue }
+        // It finished by itself just before the stop arrived.
+        : { status: "not_running", returnedMessages: cancelledQueue, stillRunning: await runtime.workAfterStop() };
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>((resolveTimeout) => {
+      timer = setTimeout(() => resolveTimeout(undefined), this.chiefStopTimeoutMs);
+    });
+    try {
+      // `ended` also means the watchers have been told, so a message sent next
+      // cannot be mistaken for the turn they were watching.
+      const stillRunning = await Promise.race([Promise.all([ended, runtime.workAfterStop()]), timeout]);
+      if (stillRunning) return { status: "stopped", returnedMessages: cancelledQueue, stillRunning: await runtime.workAfterStop() };
+    } finally {
+      clearTimeout(timer);
+    }
+    return {
+      status: "stopping",
+      reason: `停止请求已送达，但 ${Math.round(this.chiefStopTimeoutMs / 1_000)} 秒内没有确认停下`,
+      returnedMessages: cancelledQueue,
+    };
+  }
+
+  private async stopWorkerSessionForChief(
+    cwd: string,
+    options: { sessionPath?: string; sessionId?: string; message?: string },
+  ): Promise<WorkspaceChiefStopResult> {
+    this.assertWorkspaceAvailable(cwd);
+    const target = this.resolveLiveWorkerSessionForChief(cwd, options) ?? resolveWorkerSessionTarget(
+      await this.listWorkerSessionsForChief(cwd, true),
+      options,
+      normalizeSessionPath,
+    );
+    if (!target) throw new Error("未在当前工作区找到目标普通会话（不能停止总管自身或其他工作区的会话）。");
+    const runtimeId = target.path ? this.sessionPaths.get(normalizeSessionPath(target.path)) : undefined;
+    // A session nobody has open cannot be running, and is not opened just to stop it.
+    const stop = runtimeId && this.runtimes.has(runtimeId)
+      ? await this.withRuntimeCommand(runtimeId, () => this.stopWorkerTurn(runtimeId))
+      : { status: "not_running" as const, returnedMessages: 0, stillRunning: { monitors: [], terminals: [], subagents: [] } };
+    this.log.info("workspace-chief", "worker_stop", {
+      targetSessionId: target.id, status: stop.status, returnedMessages: stop.returnedMessages, redirected: Boolean(options.message),
+    }, { runtimeId, sessionPath: target.path });
+    const settled = stop.status === "stopped" || stop.status === "not_running";
+    let message: WorkspaceChiefStopResult["message"];
+    if (options.message && !settled) message = { status: "not_sent", reason: "会话没有确认停下" };
+    else if (options.message) {
+      try {
+        const sent = await this.sendToWorkerSessionForChief(cwd, {
+          sessionPath: target.path, sessionId: target.id, message: options.message, queue: true,
+        });
+        message = { status: sent.queued ? "queued" : "sent" };
+      } catch (error) {
+        // The stop already happened; losing that fact would be worse than the failed message.
+        message = { status: "not_sent", reason: errorMessage(error) };
+      }
+    }
+    const liveId = target.path ? this.sessionPaths.get(normalizeSessionPath(target.path)) : undefined;
+    return {
+      ...stop,
+      session: { ...target, running: Boolean(liveId && this.isWorkerTurnRunning(liveId)) },
+      ...(message ? { message } : {}),
     };
   }
 
@@ -1619,13 +1743,7 @@ export class RuntimeServer {
       case "steer":
         return runtime.steer(command.text, command.images, command.clientMessageId, command.promptDocument);
       case "abort": {
-        for (const [id, candidate] of this.runtimes) {
-          if (candidate === runtime && this.backgroundWaitRuntimes.has(id)) {
-            this.abortedWaitWorkers.add(id);
-            break;
-          }
-        }
-        return runtime.abort();
+        return this.abortTurn(runtime).then(({ aborted, aborting, cancelledQueue }) => ({ aborted, aborting, cancelledQueue }));
       }
       case "stop_goal":
         return runtime.stopGoal();
@@ -1698,7 +1816,8 @@ export class RuntimeServer {
     this.monitoringRuntimes.clear();
     for (const timer of this.wakingWaitWorkers.values()) clearTimeout(timer);
     this.wakingWaitWorkers.clear();
-    this.abortedWaitWorkers.clear();
+    for (const turn of this.stoppedTurns.values()) turn.end();
+    this.stoppedTurns.clear();
     this.sessionWatchHub.clear();
     this.commandBusyRuntimes.clear();
     this.mcpBusyRuntimes.clear();

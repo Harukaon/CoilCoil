@@ -1,5 +1,6 @@
 import {
   compactSessionText,
+  type BackgroundWork,
   type WorkspaceChiefHost,
   type WorkspaceChiefListFormat,
   type WorkspaceChiefListStatus,
@@ -46,6 +47,24 @@ export interface WorkspaceChiefSearchResult {
   limit: number;
 }
 
+export interface WorkspaceChiefStopResult {
+  session: WorkspaceChiefSessionItem;
+  /**
+   * - `stopped`: the running turn has ended.
+   * - `not_running`: there was nothing to stop.
+   * - `stopping`: the stop was delivered, but the turn had not ended when the wait ran out.
+   * - `failed`: the stop did not take.
+   */
+  status: "stopped" | "not_running" | "stopping" | "failed";
+  reason?: string;
+  /** Messages still queued when the stop landed. Like the stop button, it hands them back to that session's composer. */
+  returnedMessages: number;
+  /** Absent when the stop is unconfirmed: what survives it is not known yet. */
+  stillRunning?: BackgroundWork;
+  /** Present only when a message was asked for. */
+  message?: { status: "sent" | "queued" | "not_sent"; reason?: string };
+}
+
 export interface WorkspaceChiefHostDeps {
   listWorkerSessions(cwd: string, includeArchived: boolean): Promise<WorkspaceChiefSessionItem[]>;
   resolveLiveWorkerSession?(cwd: string, target: { sessionPath?: string; sessionId?: string }): WorkspaceChiefSessionItem | undefined;
@@ -61,6 +80,7 @@ export interface WorkspaceChiefHostDeps {
     message: string;
     queue?: boolean;
   }): Promise<unknown>;
+  stopWorkerSession(cwd: string, options: { sessionPath?: string; sessionId?: string; message?: string }): Promise<WorkspaceChiefStopResult>;
   archiveWorkerSessions(cwd: string, options: {
     sessionPath?: string;
     sessionId?: string;
@@ -231,11 +251,13 @@ export class WorkspaceSessionWatchHub {
     return false;
   }
 
-  notifySettled(snapshot: SessionSnapshot): number {
+  /** `stopReason` is set when the turn was stopped: the transcript alone can look like a normal ending. */
+  notifySettled(snapshot: SessionSnapshot, stopReason?: string): number {
     if (snapshot.session.role === "chief") return 0;
     const normalizedPath = snapshot.session.path ? this.normalizePath(snapshot.session.path) : "";
     const recentDispatch = normalizedPath ? this.dispatchedAt.get(normalizedPath) : undefined;
-    const record = summarizeSettledSnapshot(snapshot, recentDispatch);
+    const summary = summarizeSettledSnapshot(snapshot, recentDispatch);
+    const record: WorkspaceChiefSettledRecord = stopReason ? { ...summary, status: "aborted", reason: stopReason } : summary;
     if (normalizedPath) this.lastSettled.set(normalizedPath, record);
 
     const matched: Array<[string, SessionWatchEntry]> = [];
@@ -695,6 +717,9 @@ export function createWorkspaceChiefHost(deps: WorkspaceChiefHostDeps): Workspac
     },
     async sendToSession(cwd, options) {
       return deps.sendToWorkerSession(cwd, options);
+    },
+    async stopSession(cwd, options) {
+      return deps.stopWorkerSession(cwd, options);
     },
     async archiveSessions(cwd, options) {
       return deps.archiveWorkerSessions(cwd, options);

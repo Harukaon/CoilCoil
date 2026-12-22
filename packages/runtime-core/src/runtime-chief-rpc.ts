@@ -12,7 +12,7 @@ import {
 import { SESSION_TITLE_MANUAL_ENTRY_TYPE } from "./session-title.js";
 import { errorMessage, isRecord } from "./runtime-utils.js";
 
-export type WorkspaceChiefRpcAction = "list" | "search" | "read" | "create" | "send" | "archive" | "restore" | "watch" | "unwatch" | "reconcile";
+export type WorkspaceChiefRpcAction = "list" | "search" | "read" | "create" | "send" | "stop" | "archive" | "restore" | "watch" | "unwatch" | "reconcile";
 
 export interface WorkspaceChiefWatchEvent {
   monitorId: string;
@@ -70,6 +70,11 @@ export interface WorkspaceChiefHost {
     sessionId?: string;
     message: string;
     queue?: boolean;
+  }): Promise<unknown>;
+  stopSession(cwd: string, options: {
+    sessionPath?: string;
+    sessionId?: string;
+    message?: string;
   }): Promise<unknown>;
   archiveSessions(cwd: string, options: {
     sessionPath?: string;
@@ -150,7 +155,7 @@ function parseRequest(raw: unknown): WorkspaceChiefRpcRequest | undefined {
   const action = raw.action;
   if (
     action !== "list" && action !== "search" && action !== "read"
-    && action !== "create" && action !== "send" && action !== "archive" && action !== "restore"
+    && action !== "create" && action !== "send" && action !== "stop" && action !== "archive" && action !== "restore"
     && action !== "watch" && action !== "unwatch" && action !== "reconcile"
   ) {
     return undefined;
@@ -281,6 +286,14 @@ export function installWorkspaceChiefRpc(
             sessionId: optionalString(params, "sessionId")?.trim() || undefined,
             message,
             queue: optionalBoolean(params, "queue"),
+          }));
+          return;
+        }
+        case "stop": {
+          replyOk(await host.stopSession(expectedCwd, {
+            sessionPath: optionalString(params, "sessionPath")?.trim() || undefined,
+            sessionId: optionalString(params, "sessionId")?.trim() || undefined,
+            message: optionalString(params, "message")?.trim() || undefined,
           }));
           return;
         }

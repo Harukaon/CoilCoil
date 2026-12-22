@@ -53,7 +53,7 @@ import {
   sessionUsage,
 } from "./session-values.js";
 import { projectSnapshot } from "./project-snapshot.js";
-import { abortSession, cancelGoalBackgroundWait } from "./runtime-abort.js";
+import { abortSession, backgroundWork, cancelGoalBackgroundWait, type BackgroundWork } from "./runtime-abort.js";
 import { stopBackgroundMonitor } from "./runtime-background-wait.js";
 
 export class CoilCoilRuntime extends RuntimeSessionEvents {
@@ -377,6 +377,13 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
       reportError: (error) => this.emitEvent({ type: "runtime_error", message: errorMessage(error), detail: errorDetail(error) }),
       log: (event, data) => this.log.info("abort", event, data),
     });
+  }
+
+  /** Wait out a stop that is still settling, then say what keeps running in the background. */
+  async workAfterStop(): Promise<BackgroundWork> {
+    const active = this.requireActive();
+    await active.abortInFlight;
+    return backgroundWork(active);
   }
 
   /**

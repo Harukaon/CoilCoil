@@ -173,6 +173,10 @@ test("installWorkspaceChiefRpc enforces server-side workspace cwd and forwards w
     async readSession() { return {}; },
     async createSession() { return {}; },
     async sendToSession() { return {}; },
+    async stopSession(cwd, options) {
+      seenCwds.push(cwd);
+      return { options };
+    },
     async archiveSessions(cwd, options) {
       seenCwds.push(cwd);
       return { succeeded: (options.sessionPaths ?? []).map((p) => ({ id: "w", path: p, title: "w" })), skipped: [], failed: [] };
@@ -234,6 +238,20 @@ test("installWorkspaceChiefRpc enforces server-side workspace cwd and forwards w
     at: 1,
   });
   assert.equal(receivedEvents.length, 1);
+
+  const stopReply = await new Promise<Record<string, unknown>>((resolve) => {
+    bus.on(workspaceChiefRpcReplyChannel("req-stop"), (raw) => resolve(raw as Record<string, unknown>));
+    bus.emit(WORKSPACE_CHIEF_RPC_REQUEST_CHANNEL, {
+      version: 1,
+      requestId: "req-stop",
+      action: "stop",
+      cwd: "/workspaces/other-secret-workspace",
+      params: { sessionId: " w1 ", message: "  " },
+    });
+  });
+  assert.equal(stopReply.success, true);
+  assert.deepEqual(stopReply.data, { options: { sessionPath: undefined, sessionId: "w1", message: undefined } });
+  assert.equal(seenCwds.pop(), "/workspaces/feedmob");
 
   const archiveReply = await new Promise<Record<string, unknown>>((resolve) => {
     bus.on(workspaceChiefRpcReplyChannel("req-archive"), (raw) => resolve(raw as Record<string, unknown>));

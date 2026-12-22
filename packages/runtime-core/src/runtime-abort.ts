@@ -2,6 +2,26 @@ import { ABORT_STALL_NOTICE_MS } from "./runtime-constants.js";
 import { cancelBackgroundWait } from "./runtime-background-wait.js";
 import type { ActiveSession } from "./runtime-state.js";
 
+/** What outlives a stop by design: the user's monitors, detached terminals and background subagents. */
+export interface BackgroundWork {
+  monitors: string[];
+  terminals: string[];
+  subagents: string[];
+}
+
+export function backgroundWork(active: ActiveSession): BackgroundWork {
+  return {
+    monitors: (active.backgroundMonitors ?? []).map((monitor) => monitor.description),
+    // A terminal of an earlier runtime can still be recorded as running; it died with that runtime.
+    terminals: [...active.terminals.values()]
+      .filter((terminal) => terminal.status === "running" && terminal.startedAt >= (active.openedAt ?? 0))
+      .map((terminal) => terminal.command),
+    subagents: [...active.subagents.values()]
+      .filter((subagent) => (subagent.status === "pending" || subagent.status === "running") && subagent.controlReady === true)
+      .map((subagent) => subagent.agent),
+  };
+}
+
 interface AbortPublication {
   publish: () => void;
   isCurrent: () => boolean;
