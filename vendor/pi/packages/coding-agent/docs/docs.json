@@ -153,6 +153,10 @@
           "path": "settings.md"
         },
         {
+          "title": "Models Configuration",
+          "path": "models-configuration.md"
+        },
+        {
           "title": "Environment Variables",
           "path": "environment-variables.md"
         },
@@ -163,6 +167,10 @@
         {
           "title": "Providers",
           "path": "providers.md"
+        },
+        {
+          "title": "Subscriptions",
+          "path": "subscriptions.md"
         },
         {
           "title": "Session File Format",

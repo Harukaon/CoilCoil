@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getPromptCacheTtlMs, isCacheWarmingReplayable } from "@earendil-works/pi-ai";
 import type { AnthropicMessagesCompat, Model } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
-import { getPromptCacheTtlMs, isReplayable } from "../src/core/cache-warmer.ts";
 import { clearApiKeyCache, type ModelRegistry } from "../src/core/model-registry.ts";
 import { createModelRegistry } from "./model-runtime-test-utils.ts";
 
@@ -87,7 +87,7 @@ describe("models.json entry for a model the built-in provider already ships", ()
 		// Without these two answers the cache warmer stops with "cache lifetime unavailable" or
 		// "request cannot be replayed safely", and nothing says so to the user.
 		expect(getPromptCacheTtlMs(listed, options)).toBe((builtin.promptCache?.short ?? 0) * 1000);
-		expect(isReplayable(listed, options)).toBe(true);
+		expect(isCacheWarmingReplayable(listed, options)).toBe(true);
 	});
 
 	test("what the entry states itself wins, key by key", async () => {

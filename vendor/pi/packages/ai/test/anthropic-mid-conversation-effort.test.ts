@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stream } from "../src/api/anthropic-messages.ts";
+import { type AnthropicOptions, stream } from "../src/api/anthropic-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { AssistantMessage, Context, Model } from "../src/types.ts";
 
@@ -64,14 +64,14 @@ function assistant(model: Model<"anthropic-messages">, level?: string): Assistan
 async function capture(
 	model: Model<"anthropic-messages">,
 	context: Context,
-	effort?: "low" | "medium" | "high" | "xhigh" | "max",
+	options: Pick<AnthropicOptions, "effort" | "thinkingEnabled" | "thinkingDisplay"> = {},
 ): Promise<{ payload: CapturedPayload; message: AssistantMessage }> {
 	let payload: CapturedPayload | undefined;
 	const result = stream(model, normalizeContext(context), {
 		apiKey: "test-key",
 		cacheRetention: "none",
 		thinkingEnabled: true,
-		effort,
+		...options,
 		onPayload: (value) => {
 			payload = value as CapturedPayload;
 			throw new Error("payload captured");
@@ -91,11 +91,11 @@ function effortMessages(payload: CapturedPayload): WireMessage[] {
 describe("Anthropic mid-conversation effort", () => {
 	it("reconstructs an exact historical marker prefix and appends the current marker", async () => {
 		const model = managedModel();
-		const first = await capture(model, { messages: [user("one", 1)] }, "low");
+		const first = await capture(model, { messages: [user("one", 1)] }, { effort: "low" });
 		const second = await capture(
 			model,
 			{ messages: [user("one", 1), assistant(model, "low"), user("two", 2)] },
-			"high",
+			{ effort: "high" },
 		);
 
 		expect(first.payload.messages).toEqual([
@@ -108,11 +108,11 @@ describe("Anthropic mid-conversation effort", () => {
 			content: [],
 			output_config: { effort: "high" },
 		});
-		expect(first.payload.output_config).toEqual({ effort: "high" });
-		expect(second.payload.output_config).toEqual({ effort: "high" });
+		expect(first.payload.output_config).toEqual({ effort: "low" });
+		expect(second.payload.output_config).toEqual({ effort: "low" });
 		expect(second.payload.thinking).toEqual({
 			type: "adaptive",
-			display: "summarized",
+			display: "omitted",
 			block_binding: { prefix_mismatch_behavior: "drop_block" },
 		});
 		expect(first.message.providerThinkingLevel).toBe("low");
@@ -120,7 +120,7 @@ describe("Anthropic mid-conversation effort", () => {
 
 	it.each(["low", "medium", "high", "xhigh", "max"] as const)("preserves native effort %s", async (effort) => {
 		const model = managedModel();
-		const { payload, message } = await capture(model, { messages: [user("one", 1)] }, effort);
+		const { payload, message } = await capture(model, { messages: [user("one", 1)] }, { effort });
 		expect(effortMessages(payload)).toEqual([{ role: "system", content: [], output_config: { effort } }]);
 		expect(message.providerThinkingLevel).toBe(effort);
 	});
@@ -143,18 +143,111 @@ describe("Anthropic mid-conversation effort", () => {
 		const { payload } = await capture(
 			model,
 			{ messages: [user("one", 1), legacy, user("two", 2), otherProvider, user("three", 3)] },
-			"medium",
+			{ effort: "medium" },
 		);
 		expect(effortMessages(payload)).toEqual([{ role: "system", content: [], output_config: { effort: "medium" } }]);
+	});
+
+	it("replays signed Haiku thinking and tool results when switching to Opus on the official API", async () => {
+		const haiku = getModel("anthropic", "claude-haiku-5-5");
+		const opus = getModel("anthropic", "claude-opus-5-5");
+		const prior = assistant(haiku, "medium");
+		prior.stopReason = "toolUse";
+		prior.content.push(
+			{ type: "thinking", thinking: "", thinkingSignature: "opaque-signature" },
+			{ type: "thinking", thinking: "unsigned thinking" },
+			{ type: "toolCall", id: "toolu_read", name: "read", arguments: { path: "notes.md" } },
+		);
+		const { payload } = await capture(opus, {
+			messages: [
+				user("Read the notes", 0),
+				prior,
+				{
+					role: "toolResult",
+					toolCallId: "toolu_read",
+					toolName: "read",
+					content: [{ type: "text", text: "Notes" }],
+					isError: false,
+					timestamp: 2,
+				},
+			],
+		});
+
+		expect(payload.messages.find((message) => message.role === "assistant")?.content).toEqual([
+			{ type: "thinking", thinking: "reasoning", signature: "signature" },
+			{ type: "text", text: "answer" },
+			{ type: "thinking", thinking: "", signature: "opaque-signature" },
+			{ type: "tool_use", id: "toolu_read", name: "read", input: { path: "notes.md" } },
+		]);
+		expect(payload.messages.at(-2)?.content).toEqual([
+			{ type: "tool_result", tool_use_id: "toolu_read", content: "Notes", is_error: false },
+		]);
+	});
+
+	it("skips foreign thinking on a Claude switch through a compatibility endpoint", async () => {
+		const model = managedModel();
+		const other = { ...model, id: "claude-haiku-5-5" };
+		const { payload } = await capture(model, {
+			messages: [user("One", 0), assistant(other), user("Two", 2)],
+		});
+		expect(payload.messages.find((message) => message.role === "assistant")?.content).toEqual([
+			{ type: "text", text: "answer" },
+		]);
+	});
+
+	it("supports explicitly requesting summarized thinking", async () => {
+		const { payload } = await capture(
+			managedModel(),
+			{ messages: [user("one", 1)] },
+			{
+				thinkingDisplay: "summarized",
+			},
+		);
+		expect(payload.thinking?.display).toBe("summarized");
+	});
+
+	it("sends plain disabled thinking without effort when off is supported", async () => {
+		const model = managedModel();
+		model.thinkingLevelMap = { minimal: null, low: "low", medium: "medium", high: "high", max: "max" };
+		// Anthropic rejects block_binding with disabled thinking, and rejects effort markers
+		// that change level (here low, then medium) while thinking is disabled.
+		const { payload, message } = await capture(
+			model,
+			{
+				messages: [
+					user("one", 1),
+					assistant(model, "low"),
+					user("two", 2),
+					assistant(model, "medium"),
+					user("three", 3),
+				],
+			},
+			{ thinkingEnabled: false },
+		);
+		expect(payload.thinking).toEqual({ type: "disabled" });
+		expect(payload.output_config).toBeUndefined();
+		expect(effortMessages(payload)).toEqual([]);
+		expect(message.providerThinkingLevel).toBeUndefined();
+	});
+
+	it("keeps adaptive thinking when off is unsupported", async () => {
+		const { payload, message } = await capture(
+			managedModel(),
+			{ messages: [user("one", 1)] },
+			{ thinkingEnabled: false },
+		);
+		expect(payload.thinking?.type).toBe("adaptive");
+		expect(effortMessages(payload)).toEqual([{ role: "system", content: [], output_config: { effort: "high" } }]);
+		expect(message.providerThinkingLevel).toBe("high");
 	});
 
 	it("leaves unsupported models on top-level effort", async () => {
 		const model = managedModel();
 		model.compat = { forceAdaptiveThinking: true };
-		const { payload, message } = await capture(model, { messages: [user("one", 1)] }, "low");
+		const { payload, message } = await capture(model, { messages: [user("one", 1)] }, { effort: "low" });
 		expect(payload.messages).toEqual([{ role: "user", content: "one" }]);
 		expect(payload.output_config).toEqual({ effort: "low" });
-		expect(payload.thinking).toEqual({ type: "adaptive", display: "summarized" });
+		expect(payload.thinking).toEqual({ type: "adaptive", display: "omitted" });
 		expect(message.providerThinkingLevel).toBeUndefined();
 	});
 
@@ -206,5 +299,26 @@ describe("Anthropic mid-conversation effort", () => {
 		// OpenRouter rejects configuration_update on Opus 5 but accepts it on Fable 5.1.
 		expect(getModel("openrouter", "anthropic/claude-opus-5").compat?.supportsMidConvoEffort).toBeUndefined();
 		expect(getModel("anthropic", "claude-opus-5").compat?.allowedFallbackModels).toBeUndefined();
+	});
+
+	it("supports off only on managed models that accept disabled thinking", () => {
+		for (const id of ["claude-opus-5", "claude-haiku-5-5"] as const) {
+			const model = getModel("anthropic", id);
+			expect(model.compat?.supportsMidConvoEffort).toBe(true);
+			expect(model.thinkingLevelMap?.off).not.toBeNull();
+		}
+		for (const id of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"] as const) {
+			expect(getModel("anthropic", id).thinkingLevelMap?.off).toBeNull();
+		}
+	});
+
+	it("gates Fable 5.2 like Fable 5.1 and keeps only fallbacks that accept per-message effort", () => {
+		const direct = getModel("anthropic", "claude-fable-5-2");
+		expect(direct.compat?.supportsMidConvoEffort).toBe(true);
+		expect(direct.compat?.supportsMidConvoSystemMessages).toBe(true);
+		expect(direct.thinkingLevelMap).toMatchObject({ xhigh: "xhigh", max: "max" });
+		// Opus 4.8 cannot take per-message effort, so it is dropped from Fable 5.2's fallbacks.
+		expect(direct.compat?.allowedFallbackModels?.map((fallback) => fallback.model)).toEqual(["claude-opus-5"]);
+		expect(getModel("openrouter", "anthropic/claude-fable-5.2").compat?.supportsMidConvoEffort).toBe(true);
 	});
 });

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { convertMessages } from "../src/api/openai-completions.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
+import { normalizeContext } from "../src/compat.ts";
 import type {
 	AssistantMessage,
-	Context,
 	Message,
 	Model,
 	OpenAICompletionsCompat,
@@ -123,7 +123,7 @@ function repeatedIdHistory(): Message[] {
 
 describe("tool call ids repeated across turns", () => {
 	it("gives every replayed openai-completions call its own id and result", () => {
-		const context: Context = { messages: repeatedIdHistory() };
+		const context = normalizeContext({ messages: repeatedIdHistory() });
 		const params = convertMessages(completionsModel(), context, compat);
 
 		const callIds: string[] = [];
@@ -182,7 +182,9 @@ describe("tool call ids repeated across turns", () => {
 
 		const transformed = transformMessages(messages, anthropicModel(), (id) => id);
 		const ids = transformed.flatMap((msg) =>
-			msg.role === "assistant" ? msg.content.filter((block) => block.type === "toolCall").map((block) => block.id) : [],
+			msg.role === "assistant"
+				? msg.content.filter((block) => block.type === "toolCall").map((block) => block.id)
+				: [],
 		);
 
 		expect(ids).toEqual(["call_abc", "call_def"]);

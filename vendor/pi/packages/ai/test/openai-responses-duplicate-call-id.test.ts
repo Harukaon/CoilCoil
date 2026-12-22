@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { convertResponsesMessages } from "../src/api/openai-responses-shared.ts";
-import { getModel } from "../src/compat.ts";
+import { getModel, normalizeContext } from "../src/compat.ts";
 import type { AssistantMessage, Context, Message, ToolResultMessage, Usage } from "../src/types.ts";
 
 const usage: Usage = {
@@ -42,11 +42,11 @@ function toolResult(call: ReplayedCall, text: string): ToolResultMessage {
 }
 
 function callPairs(input: ReturnType<typeof convertResponsesMessages>): {
-	calls: string[];
-	outputs: { callId: string; output: string }[];
+	calls: (string | null | undefined)[];
+	outputs: { callId: string | null | undefined; output: string }[];
 } {
-	const calls: string[] = [];
-	const outputs: { callId: string; output: string }[] = [];
+	const calls: (string | null | undefined)[] = [];
+	const outputs: { callId: string | null | undefined; output: string }[] = [];
 	for (const item of input) {
 		if (item.type === "function_call") calls.push(item.call_id);
 		if (item.type === "function_call_output") {
@@ -76,7 +76,9 @@ describe("OpenAI Responses duplicate call_id conversion", () => {
 			] satisfies Message[],
 		};
 
-		const { calls, outputs } = callPairs(convertResponsesMessages(model, context, new Set(["openai"])));
+		const { calls, outputs } = callPairs(
+			convertResponsesMessages(model, normalizeContext(context), new Set(["openai"])),
+		);
 
 		expect(calls).toEqual(["call_0", "call_0_2"]);
 		expect(new Set(calls).size).toBe(calls.length);
@@ -102,7 +104,9 @@ describe("OpenAI Responses duplicate call_id conversion", () => {
 			] satisfies Message[],
 		};
 
-		const { calls, outputs } = callPairs(convertResponsesMessages(model, context, new Set(["openai"])));
+		const { calls, outputs } = callPairs(
+			convertResponsesMessages(model, normalizeContext(context), new Set(["openai"])),
+		);
 
 		expect(new Set(calls).size).toBe(calls.length);
 		expect(outputs.map((entry) => entry.callId)).toEqual(calls);
@@ -123,7 +127,9 @@ describe("OpenAI Responses duplicate call_id conversion", () => {
 			] satisfies Message[],
 		};
 
-		const { calls, outputs } = callPairs(convertResponsesMessages(model, context, new Set(["openai"])));
+		const { calls, outputs } = callPairs(
+			convertResponsesMessages(model, normalizeContext(context), new Set(["openai"])),
+		);
 
 		expect(calls).toEqual(["call_0", "call_1"]);
 		expect(outputs).toEqual([

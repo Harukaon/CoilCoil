@@ -338,20 +338,27 @@ describe("AgentSession compaction characterization", () => {
 		const failedEvents: Array<{ reason: string; aborted: boolean }> = [];
 		const harness = await createHarness({
 			settings: { compaction: { keepRecentTokens: 1 } },
-			extensionFactories: [(pi) => {
-				pi.on("session_before_compact", (event) => event.reason === "threshold" ? { cancel: true } : undefined);
-				pi.on("session_compact_failed", (event) => { failedEvents.push(event); });
-			}],
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", (event) =>
+						event.reason === "threshold" ? { cancel: true } : undefined,
+					);
+					pi.on("session_compact_failed", (event) => {
+						failedEvents.push(event);
+					});
+				},
+			],
 		});
 		harnesses.push(harness);
 		seedCompactableSession(harness);
-		const attempted = await (harness.session as unknown as SessionWithCompactionInternals)._runAutoCompaction("threshold", false);
+		const attempted = await (harness.session as unknown as SessionWithCompactionInternals)._runAutoCompaction(
+			"threshold",
+			false,
+		);
 		expect(attempted).toBe(false);
 		expect(harness.eventsOfType("compaction_start")).toEqual([]);
 		expect(harness.eventsOfType("compaction_end")).toEqual([]);
-		expect(failedEvents).toEqual([
-			expect.objectContaining({ reason: "threshold", aborted: true }),
-		]);
+		expect(failedEvents).toEqual([expect.objectContaining({ reason: "threshold", aborted: true })]);
 		expect(harness.sessionManager.getEntries().filter((entry) => entry.type === "compaction")).toEqual([]);
 	});
 

@@ -63,6 +63,7 @@ let
 
       mkdir -p "$out"
       pack_package packages/telemetry telemetry
+      pack_package packages/schema schema
       pack_package packages/ai ai
       pack_package packages/tui tui
       pack_package packages/agent agent
@@ -84,6 +85,7 @@ let
       "node_modules/@earendil-works/pi-codemode" = workspacePackages + "/codemode.tgz";
       "node_modules/@earendil-works/pi-coding-agent" = workspacePackages + "/coding-agent.tgz";
       "node_modules/@earendil-works/pi-mcp" = workspacePackages + "/mcp.tgz";
+      "node_modules/@earendil-works/pi-schema" = workspacePackages + "/schema.tgz";
       "node_modules/@earendil-works/pi-telemetry" = workspacePackages + "/telemetry.tgz";
       "node_modules/@earendil-works/pi-tui" = workspacePackages + "/tui.tgz";
     };
@@ -118,12 +120,16 @@ stdenv.mkDerivation {
     mkdir -p "$out/lib/pi" "$out/bin"
     cp -R . "$out/lib/pi"
 
+    # The wrapper runs Pi with an absolute Node path. Node is only on PATH so Pi can
+    # find npm for package installs; append it so that shells started by the
+    # bash tool keep the user's node/npm (e.g. from mise or nvm). fd, ripgrep,
+    # and the clipboard tools are Pi's own dependencies and take precedence.
     makeWrapper ${nodejs}/bin/node "$out/bin/pi" \
       --add-flags "$out/lib/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" \
+      --suffix PATH : ${lib.makeBinPath [ nodejs ]} \
       --prefix PATH : ${
         lib.makeBinPath (
           [
-            nodejs
             fd
             ripgrep
           ]
