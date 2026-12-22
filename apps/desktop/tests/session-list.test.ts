@@ -99,14 +99,14 @@ test("a workspace reports the running conversations hidden inside it", () => {
     "/sessions/b.jsonl": { running: false, unread: true },
     "/sessions/c.jsonl": { running: false, unread: false },
   });
-  assert.deepEqual(summary, { running: 1, unread: 1 });
+  assert.deepEqual(summary, { running: 1, unread: 1, monitoring: 0 });
   assert.equal(workspaceActivityLabel(summary), "1 个对话运行中");
 });
 
 test("a finished conversation only counts as unread once it stops running", () => {
   const sessions = [session({ id: "a", path: "/sessions/a.jsonl" })];
   const running = summarizeWorkspaceActivity(sessions, { "/sessions/a.jsonl": { running: true, unread: true } });
-  assert.deepEqual(running, { running: 1, unread: 0 });
+  assert.deepEqual(running, { running: 1, unread: 0, monitoring: 0 });
   const done = summarizeWorkspaceActivity(sessions, { "/sessions/a.jsonl": { running: false, unread: true } });
   assert.equal(workspaceActivityLabel(done), "1 个对话有新回复");
 });

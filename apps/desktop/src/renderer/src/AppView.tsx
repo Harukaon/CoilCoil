@@ -21,6 +21,7 @@ import type {
   RuntimeConfiguration,
   SessionSnapshot,
   SessionSummary,
+  BackgroundMonitor,
   SubagentActivity,
 } from "@coilcoil/runtime-protocol";
 import type { BrowserElementSelection } from "../../shared/desktop-api";
@@ -35,8 +36,8 @@ import { useWorkspaceInspector } from "./features/inspector/useWorkspaceInspecto
 import type { DraftRuntime } from "./features/runtime/useDraftRuntime";
 import {
   WorkspaceSidebar,
-  type SessionActivityState,
 } from "./features/workspaces/WorkspaceSidebar";
+import type { SessionActivityState } from "./features/workspaces/sessionActivity";
 import type { useComposerController } from "./features/composer/useComposerController";
 import type { usePanelLayout } from "./hooks/usePanelLayout";
 import { toastError } from "./ui/toast";
@@ -122,6 +123,7 @@ export interface AppViewController {
   cancelQueuedPrompt(id: string): Promise<void>;
   promoteQueuedPrompt(id: string): Promise<void>;
   abortRun(): Promise<void>;
+  stopBackgroundMonitor(monitor: BackgroundMonitor): Promise<void>;
   stopSubagent(activity: SubagentActivity): Promise<void>;
   resumeSubagent(activity: SubagentActivity): Promise<void>;
   approvePlan(planId: string, target: PlanExecutionTarget, agent?: string): Promise<PlanApprovalState>;
@@ -148,7 +150,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
     archiveConversation, deleteConversation, deleteWorkspaceData,
     renameConversation, pinConversation, forkConversation,
     moveConversation, reorderProjects,
-    rewindPrompt, cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopSubagent, resumeSubagent,
+    rewindPrompt, cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopBackgroundMonitor, stopSubagent, resumeSubagent,
     approvePlan, rejectPlan, submitPrompt, handleTimelineScroll,
     handleFileDragEnter, handleFileDragOver, handleFileDragLeave, handleFileDrop,
   } = controller;
@@ -314,6 +316,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
             queuedPrompts={queuedPrompts}
             onCancelQueuedPrompt={(id) => { void cancelQueuedPrompt(id); }}
             onPromoteQueuedPrompt={(id) => { void promoteQueuedPrompt(id); }}
+            onStopMonitor={stopBackgroundMonitor}
             onStopSubagent={(activity) => { void stopSubagent(activity); }}
             onResumeSubagent={(activity) => { void resumeSubagent(activity); }}
             running={running}

@@ -22,12 +22,14 @@ import {
   Pin,
   PinOff,
   Plus,
+  Radar,
   Settings,
   Sparkles,
 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { ProjectSelection, SessionRole, SessionSummary } from "@coilcoil/runtime-protocol";
 import { primaryModifierLabel } from "../../../../shared/platform-labels";
+import type { SessionActivityState } from "./sessionActivity";
 import { OrbitLoader } from "../../ui/loaders";
 import { WindowDragBar } from "../../ui/WindowDragBar";
 import { ArchivedSessionsDialog } from "./ArchivedSessionsDialog";
@@ -58,16 +60,11 @@ function SessionRemoteBadge({ session }: { session: SessionSummary }): React.JSX
     aria-label={`远程会话，SSH 主机 ${ssh.hostAlias}`}>SSH</span>;
 }
 
-export interface SessionActivityState {
-  runtimeId?: string;
-  running: boolean;
-  unread: boolean;
-}
-
 /** The icon for a row's status; see {@link conversationStatusKind} for the order. */
 function conversationStatusMarker(kind: ConversationStatusKind): React.JSX.Element | null {
   if (kind === "running") return <OrbitLoader size={10} />;
   if (kind === "unread") return <i className="conversation-unread" />;
+  if (kind === "monitoring") return <Radar className="conversation-monitoring" size={11} strokeWidth={2} aria-label="后台监控中" />;
   if (kind === "pinned") return <Pin size={11} strokeWidth={2} />;
   return null;
 }
@@ -572,7 +569,8 @@ export function WorkspaceSidebar({
                     // 一个绿点加呼吸动画，扫过去分不出「还在跑」和「跑完了没看」
                     // ——这正是一眼要判断的那件事。
                     <span className="project-activity-slot" role="img" aria-label={workspaceActivityText} title={workspaceActivityText}>
-                      {workspaceActivity.running ? <OrbitLoader size={11} /> : <i className="project-activity unread" />}
+                      {workspaceActivity.running ? <OrbitLoader size={11} /> : workspaceActivity.unread
+                        ? <i className="project-activity unread" /> : <Radar className="conversation-monitoring" size={11} strokeWidth={2} />}
                     </span>
                   ) : null}
                 </button>

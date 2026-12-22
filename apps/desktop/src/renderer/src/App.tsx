@@ -32,7 +32,7 @@ import {
   selectQueuedPrompts,
 } from "./features/conversation/conversationMessages";
 import { useBubbleHandoff } from "./hooks/useBubbleHandoff";
-import type { SessionActivityState } from "./features/workspaces/WorkspaceSidebar";
+import { activityFromSnapshot, type SessionActivityState } from "./features/workspaces/sessionActivity";
 import { upsertSessionSummary } from "./features/workspaces/sessionList";
 import { useDockBadge } from "./features/workspaces/useDockBadge";
 import { useSessionControls } from "./hooks/useSessionControls";
@@ -188,7 +188,7 @@ export default function App(): React.JSX.Element {
     if (next.session.path) {
       setSessionActivity((current) => ({
         ...current,
-        [next.session.path]: { runtimeId: next.runtimeId, running: next.running, unread: false },
+        [next.session.path]: activityFromSnapshot(next, false, current[next.session.path]?.answering),
       }));
     }
   }, []);
@@ -211,11 +211,11 @@ export default function App(): React.JSX.Element {
     setProjectState({ ...EMPTY_PROJECT, cwd: selection.path });
     setPendingAgentMode("standard");
     setPendingFast(false);
-    resetComposer();
+    // 不清输入框：草稿按会话保存，切走时在这里清空会删掉刚离开的那个会话的草稿。
     setLoading(false);
     shouldAutoScrollRef.current = true;
     focusComposer();
-  }, [focusComposer, resetComposer]);
+  }, [focusComposer]);
 
   const startPendingConversation = useCallback((selection: ProjectSelection): void => {
     deactivateClaudeCode();
@@ -231,6 +231,7 @@ export default function App(): React.JSX.Element {
     dispatchConversationMessages,
     restoreDraft,
     restoreDocument,
+    restoreSubmission,
     setSnapshot,
     setSessionActivity,
     setConfiguration,
@@ -510,7 +511,7 @@ export default function App(): React.JSX.Element {
   }, [deleteCoilConversation, claudeCode.remove]);
 
   const {
-    cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopSubagent, resumeSubagent,
+    cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopBackgroundMonitor, stopSubagent, resumeSubagent,
   } = useSessionControls(snapshot?.runtimeId);
   promoteQueuedPromptRef.current = promoteQueuedPrompt;
 
@@ -628,7 +629,7 @@ export default function App(): React.JSX.Element {
         deactivateClaudeCode, openProject, removeProject, openConversation, openWorkspaceChief, openSessionTarget,
         archiveConversation, deleteConversation, deleteWorkspaceData, renameConversation,
         pinConversation, forkConversation, moveConversation, reorderProjects,
-        rewindPrompt, cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopSubagent, resumeSubagent,
+        rewindPrompt, cancelQueuedPrompt, promoteQueuedPrompt, abortRun, stopBackgroundMonitor, stopSubagent, resumeSubagent,
         approvePlan, rejectPlan, submitPrompt, handleTimelineScroll,
         handleFileDragEnter, handleFileDragOver, handleFileDragLeave, handleFileDrop,
       }}

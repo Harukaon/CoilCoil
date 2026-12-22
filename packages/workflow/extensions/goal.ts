@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { BACKGROUND_WAIT_CANCEL_CHANNEL, BACKGROUND_WAIT_STATE_CHANNEL, BACKGROUND_WAKE_FAILURE_CHANNEL,
-  type BackgroundWaitCancelRequest } from "./background-wait.ts";
+  BACKGROUND_MONITOR_STOP_CHANNEL, type BackgroundWaitCancelRequest } from "./background-wait.ts";
 
 /** Public event channel consumed by CoilCoil's bundled runtime. */
 export const GOAL_STATE_CHANNEL = "coilcoil:goal:state:v1";
@@ -287,6 +287,18 @@ export default function goalExtension(pi: ExtensionAPI): void {
     stopTicker();
   });
 
+  // A monitor the user stopped never delivers its wake-up. Without this the
+  // loop would keep waiting for a run that nothing is going to start.
+  const unsubscribeMonitorStop = pi.events.on(BACKGROUND_MONITOR_STOP_CHANNEL, () => {
+    queueMicrotask(() => {
+      if (state?.status !== "running" || backgroundWaiting || !waitingForWakeRun || !currentContext?.isIdle()) return;
+      waitingForWakeRun = false;
+      nextSendAt = Date.now() + LOOP_DELAY_MS;
+      startTicker();
+      publish();
+    });
+  });
+
   pi.registerCommand("goal", {
     description: "设定一个必须完成的目标，进入不会自行停止的 Agent 循环",
     handler: async (args, ctx) => {
@@ -467,6 +479,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => {
     stopTicker();
     unsubscribeBackgroundWait();
+    unsubscribeMonitorStop();
     backgroundWaiting = false;
     waitingForWakeRun = false;
     state = undefined;

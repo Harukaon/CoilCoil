@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { SubagentActivity } from "@coilcoil/runtime-protocol";
+import type { BackgroundMonitor, SubagentActivity } from "@coilcoil/runtime-protocol";
 import { toastError } from "../ui/toast";
 
 export interface SessionControls {
@@ -7,8 +7,10 @@ export interface SessionControls {
   cancelQueuedPrompt: (id: string) => Promise<void>;
   /** Interject a queued prompt into the turn that is already running. */
   promoteQueuedPrompt: (id: string) => Promise<void>;
-  /** Stop the running turn and drop everything queued behind it. */
+  /** Stop the running turn and hand queued messages back. Background monitors keep running. */
   abortRun: () => Promise<void>;
+  /** Stop one background monitor; the conversation and other monitors carry on. */
+  stopBackgroundMonitor: (monitor: BackgroundMonitor) => Promise<void>;
   /** Stop one subagent, leaving the parent turn and its other work running. */
   stopSubagent: (activity: SubagentActivity) => Promise<void>;
   resumeSubagent: (activity: SubagentActivity) => Promise<void>;
@@ -34,6 +36,10 @@ export function useSessionControls(runtimeId: string | undefined): SessionContro
     cancelQueuedPrompt: useCallback((id) => send({ type: "cancel_queued_prompt", id }), [send]),
     promoteQueuedPrompt: useCallback((id) => send({ type: "promote_queued_prompt", id }), [send]),
     abortRun: useCallback(() => send({ type: "abort" }), [send]),
+    stopBackgroundMonitor: useCallback(
+      (monitor) => send({ type: "stop_background_monitor", id: monitor.id, source: monitor.source }),
+      [send],
+    ),
     stopSubagent: useCallback(
       (activity) => send({ type: "stop_subagent", id: activity.id, background: activity.background }),
       [send],

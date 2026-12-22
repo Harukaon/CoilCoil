@@ -9,12 +9,14 @@ import type {
   RuntimeConfiguration,
   RuntimeEvent,
   PromptDocument,
+  PromptImage,
   SessionSnapshot,
   SessionSummary,
   SubagentActivity,
   ToolRun,
 } from "@coilcoil/runtime-protocol";
-import type { SessionActivityState } from "../features/workspaces/WorkspaceSidebar";
+import { nextSessionActivity, type SessionActivityState } from "../features/workspaces/sessionActivity";
+import { promptDocumentFromText } from "../features/composer/promptDocument";
 import { upsertSessionSummary } from "../features/workspaces/sessionList";
 import type { conversationMessagesReducer, MessageDeltaPart } from "../features/conversation/conversationMessages";
 import { diagnostics } from "../diagnostics";
@@ -40,6 +42,7 @@ export function useRuntimeEventHandler({
   dispatchConversationMessages,
   restoreDraft,
   restoreDocument,
+  restoreSubmission,
   setSnapshot,
   setSessionActivity,
   setConfiguration,
@@ -57,6 +60,7 @@ export function useRuntimeEventHandler({
   dispatchConversationMessages: Dispatch<ConversationMessageAction>;
   restoreDraft(text: string): void;
   restoreDocument?: (document: PromptDocument) => void;
+  restoreSubmission(key: string, document: PromptDocument, images: PromptImage[]): void;
   setSnapshot: Dispatch<SetStateAction<SessionSnapshot | undefined>>;
   setSessionActivity: Dispatch<SetStateAction<Record<string, SessionActivityState>>>;
   setConfiguration: Dispatch<SetStateAction<RuntimeConfiguration | undefined>>;
@@ -71,23 +75,28 @@ export function useRuntimeEventHandler({
       const path = event.snapshot.session.path;
       if (path) snapshotCacheRef.current.set(path, event.snapshot);
       if (runtimeId && path) runtimeSessionRef.current.set(runtimeId, path);
-      if (path) {
-        setSessionActivity((current) => {
-          const active = snapshotRef.current?.runtimeId === runtimeId;
-          return { ...current, [path]: { runtimeId, running: event.snapshot.running, unread: active ? false : current[path]?.unread ?? false } };
-        });
+    }
+    const viewing = runtimeId === snapshotRef.current?.runtimeId;
+    const eventPath = event.type === "session_snapshot" ? event.snapshot.session.path
+      : runtimeId ? runtimeSessionRef.current.get(runtimeId) : undefined;
+    if (eventPath) {
+      setSessionActivity((current) => {
+        const next = nextSessionActivity(current[eventPath], event, runtimeId, viewing);
+        return !next || next === current[eventPath] ? current : { ...current, [eventPath]: next };
+      });
+    }
+    // 停止时没发出去的消息放回它自己那个会话的输入框，不管用户现在看着哪个会话。
+    if (event.type === "message_rejected" && event.returned) {
+      const key = eventPath ?? snapshotRef.current?.session.path;
+      if (key) {
+        restoreSubmission(key, event.promptDocument ?? promptDocumentFromText(event.text ?? ""),
+          (event.images ?? []).map((image, index) => ({ ...image, id: image.id ?? `${event.id}-${index}` })));
       }
-      if (runtimeId !== snapshotRef.current?.runtimeId) return;
-    } else if (event.type === "run_state" && runtimeId) {
-      const path = runtimeSessionRef.current.get(runtimeId);
-      if (path) {
-        setSessionActivity((current) => {
-          const active = snapshotRef.current?.runtimeId === runtimeId;
-          return { ...current, [path]: { runtimeId, running: event.running, unread: !event.running && !active ? true : active ? false : current[path]?.unread ?? false } };
-        });
-      }
-      if (runtimeId !== snapshotRef.current?.runtimeId) return;
-    } else if (runtimeId && runtimeId !== snapshotRef.current?.runtimeId && event.type !== "sessions_updated") {
+    }
+    if (event.type === "session_snapshot" || event.type === "run_state") {
+      if (runtimeId && !viewing) return;
+      if (event.type === "session_snapshot" && !viewing) return;
+    } else if (runtimeId && !viewing && event.type !== "sessions_updated") {
       return;
     }
     switch (event.type) {
@@ -131,6 +140,15 @@ export function useRuntimeEventHandler({
         setSnapshot((current) => {
           if (!current) return current;
           const next = { ...current, backgroundWait: event.backgroundWait };
+          snapshotRef.current = next;
+          if (next.session.path) snapshotCacheRef.current.set(next.session.path, next);
+          return next;
+        });
+        break;
+      case "background_monitors_updated":
+        setSnapshot((current) => {
+          if (!current) return current;
+          const next = { ...current, backgroundMonitors: event.monitors };
           snapshotRef.current = next;
           if (next.session.path) snapshotCacheRef.current.set(next.session.path, next);
           return next;
@@ -194,6 +212,7 @@ export function useRuntimeEventHandler({
         dispatchConversationMessages({ type: "reject", id: event.id, revision: event.revision });
         // A stop hands back the steered message Pi never delivered; without this
         // it would only vanish from the transcript, which loses what was typed.
+        if (event.returned) break;
         if (event.promptDocument && restoreDocument) restoreDocument(event.promptDocument);
         else if (event.text) restoreDraft(event.text);
         break;
@@ -297,7 +316,7 @@ export function useRuntimeEventHandler({
       default:
         break;
     }
-  }, [applySnapshot, dispatchConversationMessages, optimisticSessionsRef, restoreDocument, restoreDraft, runtimeSessionRef,
+  }, [applySnapshot, dispatchConversationMessages, optimisticSessionsRef, restoreDocument, restoreDraft, restoreSubmission, runtimeSessionRef,
     setAgentPhase, setConfiguration, setProjectState, setSessionActivity, setSessionsByProject,
     setSnapshot, setSubagents, setTools, snapshotCacheRef, snapshotRef]);
 }

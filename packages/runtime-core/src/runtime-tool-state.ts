@@ -490,22 +490,30 @@ export abstract class RuntimeToolState extends RuntimeSessions {
     const texts = [...cleared.steering, ...cleared.followUp];
     for (const text of texts) {
       const pending = active.pendingUserPrompts.find((prompt) => prompt.text === text);
-      if (pending) this.rejectClientMessage(active, pending.id, text);
+      if (pending) this.returnClientMessage(active, { id: pending.id, text,
+        images: active.steeringMessages.find((item) => item.id === pending.id)?.images });
     }
     if (texts.length > 0) this.log.info("prompt-queue", "steered_cleared", { cleared: texts.length });
     return texts.length;
   }
 
-  protected rejectClientMessage(active: ActiveSession, clientMessageId?: string, text?: string): void {
+  /** 停止时还没发出去的消息：连同文字和图片交还给输入框。 */
+  protected returnClientMessage(active: ActiveSession, message: { id: string; text: string; images?: PromptImage[]; promptDocument?: PromptDocument }): void {
+    this.rejectClientMessage(active, message.id, message);
+  }
+
+  protected rejectClientMessage(active: ActiveSession, clientMessageId?: string,
+    returned?: { text: string; images?: PromptImage[]; promptDocument?: PromptDocument }): void {
     if (!clientMessageId) return;
-    const promptDocument = active.pendingPromptDocuments?.get(clientMessageId);
+    const promptDocument = active.pendingPromptDocuments?.get(clientMessageId) ?? returned?.promptDocument;
     const index = active.pendingUserPrompts.findIndex((prompt) => prompt.id === clientMessageId);
     if (index >= 0) active.pendingUserPrompts.splice(index, 1);
     active.pendingPromptDocuments?.delete(clientMessageId);
     // 被拒掉的介入不会再落进对话，快照里那份投影也要一起收掉。
     const steeringIndex = active.steeringMessages.findIndex((item) => item.id === clientMessageId);
     if (steeringIndex >= 0) active.steeringMessages.splice(steeringIndex, 1);
-    this.emitEvent({ type: "message_rejected", id: clientMessageId, revision: ++active.messageRevision, text, promptDocument });
+    this.emitEvent({ type: "message_rejected", id: clientMessageId, revision: ++active.messageRevision, text: returned?.text, promptDocument,
+      ...(returned ? { returned: true, images: returned.images?.map((image) => ({ ...image })) } : {}) });
   }
 
   protected publishSubagents(): void {

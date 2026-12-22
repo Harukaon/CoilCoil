@@ -302,6 +302,8 @@ export abstract class RuntimeResourcesController extends RuntimeProviderAuth {
   protected canReloadActiveSession(active: ActiveSession, userToolChange = false): boolean {
     if (active.bridgeState?.promptLocked && !userToolChange) return false;
     if (active.session.isStreaming || active.session.isCompacting || active.backgroundWait?.waiting === true) return false;
+    // 重载会关掉本会话的后台进程；后台自动触发的重载不能悄悄中断还在跑的监控。
+    if (!userToolChange && active.backgroundMonitors?.length) return false;
     return ![...active.subagents.values()].some((subagent) =>
       (subagent.status === "pending" || subagent.status === "running") && subagent.controlReady === true,
     );

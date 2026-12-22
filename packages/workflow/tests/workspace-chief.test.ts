@@ -25,6 +25,7 @@ import workspaceChiefExtension, {
   type WorkspaceChiefExtensionOptions,
 } from "../extensions/workspace-chief.ts";
 import {
+  BACKGROUND_MONITOR_STOP_CHANNEL,
   BACKGROUND_WAIT_CANCEL_CHANNEL,
   BACKGROUND_WAIT_STATE_CHANNEL,
   type BackgroundWaitCancelRequest,
@@ -342,15 +343,22 @@ test("session_monitor suspends Chief on wait, coalesces completions, wakes Chief
   assert.equal((chief.sentMessages[0].message.details as { count: number }).count, 2);
   assert.equal(waitStates.at(-1)?.waiting, false);
 
-  // 4. Starting a new watch and cancelling via BACKGROUND_WAIT_CANCEL_CHANNEL stops it cleanly.
-  await monitorTool.execute("m-c", { action: "start", sessionPath: "/sessions/worker-a.jsonl", suspend: true }, undefined, undefined, chief.ctx);
+  // 4. Stopping the conversation releases the wait but keeps the watch; stopping the monitor ends it.
+  const kept = await monitorTool.execute("m-c", { action: "start", sessionPath: "/sessions/worker-a.jsonl", suspend: true }, undefined, undefined, chief.ctx);
   assert.equal(waitStates.at(-1)?.waiting, true);
   const cancelReq: BackgroundWaitCancelRequest = {};
   chief.events.emit(BACKGROUND_WAIT_CANCEL_CHANNEL, cancelReq);
   await cancelReq.completion;
   assert.equal(cancelReq.cancelled, true);
   assert.equal(waitStates.at(-1)?.waiting, false);
-  assert.ok(unwatched.includes(undefined));
+  assert.equal(unwatched.length, 0);
+  const stopReq: { source: string; id: string; stopped?: boolean; completion?: Promise<void> } = {
+    source: "session", id: (kept.details as { monitor_id: string }).monitor_id,
+  };
+  chief.events.emit(BACKGROUND_MONITOR_STOP_CHANNEL, stopReq);
+  await stopReq.completion;
+  assert.equal(stopReq.stopped, true);
+  assert.deepEqual(unwatched, [stopReq.id]);
 });
 
 test("session_monitor handles symlinked paths, resets wait state on shutdown, and composes cancel with terminal extension", async (t) => {

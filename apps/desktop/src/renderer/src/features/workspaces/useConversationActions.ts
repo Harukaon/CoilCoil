@@ -6,7 +6,7 @@ import type {
   SessionSnapshot,
   SessionSummary,
 } from "@coilcoil/runtime-protocol";
-import type { SessionActivityState } from "./WorkspaceSidebar";
+import type { SessionActivityState } from "./sessionActivity";
 import { nextSelectionAfterArchive } from "./sessionList";
 import { saveMountedProjects, syncMountedProjects } from "../../appState";
 import { toastError } from "../../ui/toast";

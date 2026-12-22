@@ -1,4 +1,4 @@
-import type { BackgroundWaitState } from "../background-wait.ts";
+import type { ActiveBackgroundMonitor, BackgroundWaitState } from "../background-wait.ts";
 import { isRunning, outputSince, snapshotOutput } from "./output.ts";
 import type { ManagedTerminal, TerminalStatus } from "./types.ts";
 
@@ -61,6 +61,7 @@ interface MonitorState {
   matchTail: string;
   frameText: string;
   pendingEvent: boolean;
+  startedAt: number;
   eventSequence: number;
   observedSequence: number;
   listener: () => void;
@@ -71,6 +72,8 @@ interface MonitorState {
 export function createTerminalMonitorRegistry(options: {
   onEvent(event: TerminalMonitorEvent): void;
   onWaitingChange(state: BackgroundWaitState): void;
+  /** Called when a monitor starts or stops watching. */
+  onActiveChange?(monitors: ActiveBackgroundMonitor[]): void;
   coalesceMs?: number;
 }): TerminalMonitorRegistry {
   const coalesceMs = options.coalesceMs ?? MONITOR_COALESCE_MS;
@@ -96,6 +99,16 @@ export function createTerminalMonitorRegistry(options: {
     if (next.size === waiting.size && [...next].every((id) => waiting.has(id))) return;
     waiting = next;
     if (!disposed) options.onWaitingChange({ waiting: waiting.size > 0, monitorIds: [...waiting] });
+  };
+  let publishedActive = "";
+  const publishActive = (): void => {
+    const active = [...monitors.values()].filter((monitor) => monitor.snapshot.status === "watching");
+    const key = active.map((monitor) => monitor.snapshot.id).join();
+    if (key === publishedActive) return;
+    publishedActive = key;
+    options.onActiveChange?.(active.map((monitor) => ({
+      id: monitor.snapshot.id, description: monitor.snapshot.description, startedAt: monitor.startedAt,
+    })));
   };
   const detach = (monitor: MonitorState): void => {
     if (monitor.timer !== undefined) clearTimeout(monitor.timer);
@@ -161,6 +174,7 @@ export function createTerminalMonitorRegistry(options: {
       monitor.snapshot.status = eventLimitReached ? "stopped" : "completed";
       detach(monitor);
     }
+    publishActive();
     // Waiting is released only by the owner when this event is delivered.
     options.onEvent({ ...event });
     prune();
@@ -246,6 +260,7 @@ export function createTerminalMonitorRegistry(options: {
         frameText: session.outputMode === "screen" && session.screen.frameEvent
           && session.screen.frameEvent.revision <= cursor ? session.screen.frameEvent.text : "",
         pendingEvent: false,
+        startedAt: Date.now(),
         eventSequence: 0,
         observedSequence: 0,
         listener: () => consume(monitor),
@@ -253,6 +268,7 @@ export function createTerminalMonitorRegistry(options: {
       monitors.set(monitor.snapshot.id, monitor);
       session.listeners.add(monitor.listener);
       consume(monitor);
+      publishActive();
       prune();
       return snapshot(monitor);
     },
@@ -286,6 +302,7 @@ export function createTerminalMonitorRegistry(options: {
       monitor.lineTail = "";
       monitor.observedSequence = monitor.eventSequence;
       setWaiting(new Set([...waiting].filter((item) => item !== id)));
+      publishActive();
       prune();
       return snapshot(monitor);
     },
@@ -298,6 +315,7 @@ export function createTerminalMonitorRegistry(options: {
         monitor.observedSequence = monitor.eventSequence;
       }
       setWaiting(new Set());
+      publishActive();
       prune();
     },
     dispose() {
@@ -305,6 +323,7 @@ export function createTerminalMonitorRegistry(options: {
       for (const monitor of monitors.values()) detach(monitor);
       monitors.clear();
       waiting.clear();
+      publishActive();
     },
   };
 }

@@ -2,6 +2,7 @@ import {
   manualCompactionCommand,
   type FileNode,
   type ProjectSnapshot,
+  type BackgroundMonitor,
   type PromptDocument,
   type PromptImage,
   type RuntimeInspectionSnapshot,
@@ -53,6 +54,7 @@ import {
 } from "./session-values.js";
 import { projectSnapshot } from "./project-snapshot.js";
 import { abortSession, cancelGoalBackgroundWait } from "./runtime-abort.js";
+import { stopBackgroundMonitor } from "./runtime-background-wait.js";
 
 export class CoilCoilRuntime extends RuntimeSessionEvents {
   async prompt(text: string, images?: PromptImage[], clientMessageId?: string, promptDocument?: PromptDocument): Promise<{ accepted: true; }> {
@@ -467,13 +469,19 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
     const dropped = active.promptQueue.splice(keepHead ? 1 : 0);
     if (!dropped.length) return 0;
     this.publishPromptQueue(active);
-    for (const item of dropped) this.rejectClientMessage(active, item.id);
+    // 输入框把每条都接在已有内容前面，所以从最后一条开始还，最终顺序和排队时一致。
+    for (const item of [...dropped].reverse()) this.returnClientMessage(active, item);
     this.emitEvent({
       type: "runtime_notice",
       level: "info",
-      message: `已停止，${dropped.length} 条排队消息未发送`,
+      message: `已停止，${dropped.length} 条排队消息已放回输入框`,
     });
     return dropped.length;
+  }
+
+  async stopBackgroundMonitor(id: string, source: BackgroundMonitor["source"]): Promise<{ stopped: boolean; }> {
+    return stopBackgroundMonitor(this.requireActive(), { id, source },
+      (error) => this.emitEvent({ type: "runtime_error", message: errorMessage(error), detail: errorDetail(error) }));
   }
 
   /** End the `/goal` loop of this session, if one is running. */
@@ -605,6 +613,7 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
       fast: active.fastState?.enabled ?? false,
       goal: active.goal,
       backgroundWait: active.backgroundWait ? { waiting: active.backgroundWait.waiting, monitorIds: [...active.backgroundWait.monitorIds] } : undefined,
+      backgroundMonitors: active.backgroundMonitors?.map((monitor) => ({ ...monitor })),
       aborting: active.aborting === true,
       ...(active.lastPromptError ? { lastPromptError: active.lastPromptError } : {}),
       responseMetrics: active.responseMetrics,

@@ -156,6 +156,21 @@ test("withdraw and stop can remove the new head during a queued turn", async (co
   assert.deepEqual(calls, ["第一条", "第二条"]);
 });
 
+test("stopping hands every queued message back with its images, last one first", async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "coilcoil-queue-return-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const { runtime, events } = createQueueHarness(root);
+  const image = { id: "shot", mimeType: "image/png", data: "AAAA" };
+  await runtime.prompt("第一条", undefined, "first");
+  await runtime.prompt("第二条", undefined, "second");
+  await runtime.prompt("第三条", [image], "third");
+  assert.equal((await runtime.abort()).cancelledQueue, 2);
+  const returned = events.filter((event) => event.type === "message_rejected").filter((event) => event.returned);
+  assert.deepEqual(returned.map((event) => [event.id, event.text, event.images]), [
+    ["third", "第三条", [image]], ["second", "第二条", undefined],
+  ]);
+});
+
 test("a promotion racing dispatch leaves the claimed message first and sends it once", async (context) => {
   const root = mkdtempSync(join(tmpdir(), "coilcoil-queue-dispatch-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));

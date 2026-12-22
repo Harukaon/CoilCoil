@@ -11,9 +11,14 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
+  BACKGROUND_MONITORS_CHANNEL,
+  BACKGROUND_MONITOR_STOP_CHANNEL,
   BACKGROUND_WAIT_CANCEL_CHANNEL,
   BACKGROUND_WAIT_STATE_CHANNEL,
   BACKGROUND_WAKE_FAILURE_CHANNEL,
+  type ActiveBackgroundMonitor,
+  type BackgroundMonitorsState,
+  type BackgroundMonitorStopRequest,
   type BackgroundWaitCancelRequest,
   type BackgroundWaitState,
 } from "./background-wait.ts";
@@ -86,6 +91,7 @@ export interface SessionMonitorRegistry {
 
 interface MonitorState {
   snapshot: SessionMonitorSnapshot;
+  startedAt: number;
   eventSequence: number;
   observedSequence: number;
 }
@@ -103,6 +109,7 @@ function clampPreview(text: string, budget: number): string {
 export function createSessionMonitorRegistry(options: {
   onEvent(event: SessionMonitorEvent): void;
   onWaitingChange(state: BackgroundWaitState): void;
+  onActiveChange?(monitors: ActiveBackgroundMonitor[]): void;
 }): SessionMonitorRegistry {
   const monitors = new Map<string, MonitorState>();
   let waiting = new Set<string>();
@@ -127,6 +134,17 @@ export function createSessionMonitorRegistry(options: {
     if (next.size === waiting.size && [...next].every((id) => waiting.has(id))) return;
     waiting = next;
     if (!disposed) options.onWaitingChange({ waiting: waiting.size > 0, monitorIds: [...waiting] });
+  };
+
+  let publishedActive = "";
+  const publishActive = (): void => {
+    const active = [...monitors.values()].filter((item) => item.snapshot.status === "watching");
+    const key = active.map((item) => item.snapshot.id).join();
+    if (key === publishedActive) return;
+    publishedActive = key;
+    options.onActiveChange?.(active.map((item) => ({
+      id: item.snapshot.id, description: item.snapshot.description, startedAt: item.startedAt,
+    })));
   };
 
   const prune = (): void => {
@@ -169,6 +187,7 @@ export function createSessionMonitorRegistry(options: {
     if (!state.snapshot.persistent || hitLimit) {
       state.snapshot.status = hitLimit ? "stopped" : "completed";
     }
+    publishActive();
     options.onEvent({ ...event });
     prune();
     return true;
@@ -191,6 +210,7 @@ export function createSessionMonitorRegistry(options: {
           persistent: registration.persistent === true,
           status: "watching",
         },
+        startedAt: Date.now(),
         eventSequence: 0,
         observedSequence: 0,
       };
@@ -198,6 +218,7 @@ export function createSessionMonitorRegistry(options: {
       if (registration.initialEvent) {
         deliver(state, { ...registration.initialEvent, monitorId: state.snapshot.id });
       }
+      publishActive();
       prune();
       return snapshot(state);
     },
@@ -241,6 +262,7 @@ export function createSessionMonitorRegistry(options: {
       if (state.snapshot.status === "watching") state.snapshot.status = "stopped";
       state.observedSequence = state.eventSequence;
       setWaiting(new Set([...waiting].filter((item) => item !== id)));
+      publishActive();
       prune();
       return snapshot(state);
     },
@@ -254,6 +276,7 @@ export function createSessionMonitorRegistry(options: {
         state.observedSequence = state.eventSequence;
       }
       setWaiting(new Set());
+      publishActive();
       prune();
       return cancelledIds;
     },
@@ -262,6 +285,7 @@ export function createSessionMonitorRegistry(options: {
       disposed = true;
       monitors.clear();
       waiting.clear();
+      publishActive();
     },
   };
 }
@@ -669,8 +693,12 @@ export function registerSessionMonitorTool(
     },
   });
 
+  let waiting = false;
   const monitors = createSessionMonitorRegistry({
+    onActiveChange: (watching) => pi.events.emit(BACKGROUND_MONITORS_CHANNEL,
+      { source: "session", monitors: watching } satisfies BackgroundMonitorsState),
     onWaitingChange: (state) => {
+      waiting = state.waiting;
       if (!state.waiting) clearWaitTimers();
       pi.events.emit(BACKGROUND_WAIT_STATE_CHANNEL, state);
     },
@@ -779,15 +807,12 @@ export function registerSessionMonitorTool(
     }
   };
 
-  const cancelAllMonitors = (): { cancelled: boolean; completion: Promise<void> } => {
-    const hadPending = notices.pendingCount() > 0;
-    const cancelledIds = monitors.cancelAll();
+  /** Stopping the conversation releases its wait; the watches themselves keep running. */
+  const releaseWaits = (): boolean => {
+    const released = waiting || notices.pendingCount() > 0;
+    monitors.releaseWait();
     notices.clear();
-    const cancelled = cancelledIds.length > 0 || hadPending;
-    const completion = cancelled && lastCwd
-      ? bridge.unwatchRpc(undefined, lastCwd).then(() => undefined, () => undefined)
-      : Promise.resolve();
-    return { cancelled, completion };
+    return released;
   };
 
   const unsubscribeEvents = pi.events.on(WORKSPACE_CHIEF_SESSION_EVENT_CHANNEL, (raw) => {
@@ -800,14 +825,21 @@ export function registerSessionMonitorTool(
   const unsubscribeCancel = pi.events.on(BACKGROUND_WAIT_CANCEL_CHANNEL, (raw) => {
     if (!chiefSessionActive) return;
     const request = raw as BackgroundWaitCancelRequest;
-    const result = cancelAllMonitors();
-    if (result.cancelled) {
+    if (releaseWaits()) {
       request.cancelled = true;
-      const previous = request.completion;
-      request.completion = previous
-        ? Promise.all([previous, result.completion]).then(() => undefined)
-        : result.completion;
+      request.completion ??= Promise.resolve();
     }
+  });
+  const unsubscribeStop = pi.events.on(BACKGROUND_MONITOR_STOP_CHANNEL, (raw) => {
+    const request = raw as BackgroundMonitorStopRequest;
+    if (request.source !== "session"
+      || !monitors.list().some((item) => item.id === request.id && item.status === "watching")) return;
+    monitors.cancel(request.id);
+    notices.takeMonitorEvents([request.id]);
+    request.stopped = true;
+    request.completion = lastCwd
+      ? bridge.unwatchRpc(request.id, lastCwd).then(() => undefined)
+      : Promise.resolve();
   });
 
   pi.on("session_start", (_event, ctx) => {
@@ -825,7 +857,7 @@ export function registerSessionMonitorTool(
   pi.on("agent_settled", async (event) => {
     if (!chiefSessionActive) return;
     try {
-      if (event.aborted) await cancelAllMonitors().completion;
+      if (event.aborted) releaseWaits();
     } finally {
       notices.setAgentRunning(false);
     }
@@ -835,6 +867,7 @@ export function registerSessionMonitorTool(
     clearWaitTimers();
     unsubscribeEvents();
     unsubscribeCancel();
+    unsubscribeStop();
     if (chiefSessionActive && lastCwd) {
       await bridge.unwatchRpc(undefined, lastCwd).catch(() => undefined);
     }

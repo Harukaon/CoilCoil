@@ -20,7 +20,6 @@ export function ConversationComposer({
   variant = "footer",
   project,
   running,
-  backgroundWaiting,
   aborting,
   goalActive,
   loading,
@@ -60,7 +59,6 @@ export function ConversationComposer({
   project: ProjectSelection | null;
   running: boolean;
   /** The model loop is idle while a background monitor owns the next wake-up. */
-  backgroundWaiting?: boolean;
   /** A stop was pressed and the turn has not finished winding down. */
   aborting?: boolean;
   /** A `/goal` loop owns the session: every message interjects, nothing queues. */
@@ -178,7 +176,6 @@ export function ConversationComposer({
         onKeyDown={handleKeyDown}
         autoFocus={autoFocus}
       />
-      {!inline && backgroundWaiting && !running ? <div className="composer-background-wait" role="status">正在监控后台任务，有结果后自动继续</div> : null}
       <div className="composer-toolbar">
         <ModelPicker
           configuration={configuration}
@@ -194,12 +191,12 @@ export function ConversationComposer({
           onFastChange={onFastChange}
           onOpenSettings={onOpenSettings}
         />
-        {!inline && (running || backgroundWaiting || aborting) && onAbort ? (
+        {!inline && (running || aborting) && onAbort ? (
           <button
             className={`stop-button ${aborting ? "aborting" : ""}`}
             type="button"
-            aria-label={aborting ? "正在停止 Agent" : backgroundWaiting && !running ? "取消后台监控等待" : "停止 Agent"}
-            title={aborting ? "正在停止：还在等一个已经发出的工具调用收尾" : backgroundWaiting && !running ? "取消后台监控等待" : "停止"}
+            aria-label={aborting ? "正在停止 Agent" : "停止当前回复"}
+            title={aborting ? "正在停止：还在等一个已经发出的工具调用收尾" : "停止当前回复"}
             disabled={aborting}
             onClick={onAbort}
           >

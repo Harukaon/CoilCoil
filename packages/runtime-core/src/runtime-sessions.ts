@@ -631,6 +631,7 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
       planApproval: reconstructed.planApproval ?? pendingPlanApproval,
       goal: pendingGoal,
       backgroundWait: backgroundWait.getState(),
+      backgroundMonitors: backgroundWait.getMonitors(),
       eventBus,
     };
     installedActive = active;

@@ -9,6 +9,8 @@ import terminalExtension from "../extensions/terminal.ts";
 import { WORKFLOW_DIAGNOSTIC_PUBLISHER_REQUEST } from "../extensions/diagnostic-channel.ts";
 import goalExtension from "../extensions/goal.ts";
 import {
+  BACKGROUND_MONITORS_CHANNEL,
+  BACKGROUND_MONITOR_STOP_CHANNEL,
   BACKGROUND_WAIT_CANCEL_CHANNEL,
   BACKGROUND_WAIT_STATE_CHANNEL,
   type BackgroundWaitCancelRequest,
@@ -108,7 +110,7 @@ async function harness(t: TestContext, withGoal = false) {
     await emit("agent_start");
     await emit("agent_settled", { aborted: false });
   };
-  return { cwd, ctx, run, emit, cancel, shutdown, listTerminals, restartFromNotice,
+  return { cwd, ctx, run, emit, cancel, emitEvent: pi.events.emit, shutdown, listTerminals, restartFromNotice,
     messages, userMessages, entries, transitions, commands, diagnostics };
 }
 
@@ -223,7 +225,7 @@ test("an existing default-screen terminal emits separate committed lines to a re
   assert.equal(h.messages.length, 2);
 });
 
-test("the cancellation channel synchronously revokes idle waits and cleans owned watchers without late notifications", unix, async (t) => {
+test("stopping a conversation releases its wait but leaves the monitor running until it is stopped by itself", unix, async (t) => {
   const h = await harness(t, true);
   await h.emit("session_start");
   await h.commands.get("goal").handler("complete after an external result", h.ctx);
@@ -237,12 +239,43 @@ test("the cancellation channel synchronously revokes idle waits and cleans owned
   assert.equal(h.transitions.filter((entry) => entry.channel === BACKGROUND_WAIT_STATE_CHANNEL).at(-1)!.value.waiting, false,
     "the UI wait is revoked before asynchronous process cleanup finishes");
   await request.completion;
-  assert.equal((await h.listTerminals()).find((terminal) => terminal.id === monitor.details.id)!.status, "stopped");
-  await sleep(1_700);
-  assert.equal(h.messages.length, 0);
-  assert.equal(h.userMessages.length, 1, "idle Goal must not create a second model round after a cancelled wait");
-  assert.ok(h.diagnostics.some((entry) => entry.event === "cancellation_started" && entry.data.processCount === 1));
-  assert.ok(h.diagnostics.some((entry) => entry.event === "cancellation_completed" && entry.data.durationMs >= 0));
+  const status = async () => (await h.listTerminals()).find((terminal) => terminal.id === monitor.details.id)!.status;
+  const active = () => h.transitions.filter((entry) => entry.channel === BACKGROUND_MONITORS_CHANNEL).at(-1)!.value;
+  assert.equal(await status(), "running", "stopping the reply leaves the watcher alone");
+  assert.deepEqual(active().monitors.map((item: { id: string }) => item.id), [monitor.details.monitor_id]);
+
+  const stop: Record<string, any> = { source: "terminal", id: monitor.details.monitor_id };
+  h.transitions.length = 0;
+  h.emitEvent(BACKGROUND_MONITOR_STOP_CHANNEL, stop);
+  assert.equal(stop.stopped, true);
+  assert.deepEqual(active(), { source: "terminal", monitors: [] });
+  await stop.completion;
+  assert.equal(await status(), "stopped");
+  await sleep(250);
+  assert.equal(h.messages.length, 0, "a monitor the user stopped never wakes the agent");
+});
+
+test("stopping the monitor a Goal waits on lets its loop continue instead of waiting forever", unix, async (t) => {
+  const h = await harness(t, true);
+  await h.emit("session_start");
+  await h.commands.get("goal").handler("complete after an external result", h.ctx);
+  await h.emit("agent_start");
+  const monitor = await h.run("monitor", { command: "sleep 10", event: "exit", suspend: true });
+  await h.emit("agent_settled", { aborted: false });
+  h.emitEvent(BACKGROUND_MONITOR_STOP_CHANNEL, { source: "terminal", id: monitor.details.monitor_id });
+  await until(() => h.userMessages.length > 1, "the loop sends its next round");
+});
+
+test("an aborted turn stops its leftover command but not one that is monitored", unix, async (t) => {
+  const h = await harness(t);
+  await h.emit("agent_start");
+  const leftover = await h.run("bash", { command: "sleep 10", block_until_ms: 50 });
+  const watched = await h.run("bash", { command: "sleep 10; true", block_until_ms: 50 });
+  await h.run("monitor", { terminalId: watched.details.id });
+  await h.emit("agent_settled", { aborted: true });
+  const terminals = await h.listTerminals();
+  assert.equal(terminals.find((item) => item.id === leftover.details.id)!.status, "stopped");
+  assert.equal(terminals.find((item) => item.id === watched.details.id)!.status, "running");
 });
 
 test("a result available before await returns directly without a duplicate wake-up", unix, async (t) => {

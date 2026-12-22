@@ -12,12 +12,13 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatMessage, GoalState, SubagentActivity } from "@coilcoil/runtime-protocol";
+import type { BackgroundMonitor, ChatMessage, GoalState, SubagentActivity } from "@coilcoil/runtime-protocol";
 import type { SlashMenuItem } from "../composer/useSlashSkills";
 import { SubagentCard } from "../subagents/SubagentActivity";
+import { MonitorList } from "./MonitorList";
 import { goalStatusLine, goalToggleLabel } from "./goalPresentation";
 
-type PermanentTab = "goal" | "queue" | "subagents";
+type PermanentTab = "goal" | "queue" | "monitors" | "subagents";
 type ActivityTab = PermanentTab | "commands";
 
 function commandIcon(item: SlashMenuItem): React.JSX.Element {
@@ -31,12 +32,14 @@ export function ActivityPanel({
   goal,
   subagents,
   queued,
+  monitors,
   commands,
   commandIndex = 0,
   onSelectCommand,
   onOpenSubagent,
   onCancelQueued,
   onPromoteQueued,
+  onStopMonitor,
   onStopGoal,
   onStopSubagent,
   onResumeSubagent,
@@ -45,6 +48,8 @@ export function ActivityPanel({
   subagents: SubagentActivity[];
   /** Accepted but not yet sent, oldest first. */
   queued?: ChatMessage[];
+  /** Background monitors still watching, oldest first. */
+  monitors?: BackgroundMonitor[];
   commands?: SlashMenuItem[];
   commandIndex?: number;
   onSelectCommand?: (item: SlashMenuItem) => void;
@@ -52,6 +57,7 @@ export function ActivityPanel({
   onCancelQueued?: (id: string) => void;
   /** Interject a queued message into the turn that is already running. */
   onPromoteQueued?: (id: string) => void;
+  onStopMonitor?: (monitor: BackgroundMonitor) => Promise<void> | void;
   onStopGoal?: () => void;
   onStopSubagent?: (activity: SubagentActivity) => void;
   onResumeSubagent?: (activity: SubagentActivity) => void;
@@ -59,12 +65,14 @@ export function ActivityPanel({
   const commandsActive = commands !== undefined;
   const commandItems = commands ?? [];
   const queuedItems = useMemo(() => queued ?? [], [queued]);
+  const monitorCount = monitors?.length ?? 0;
   const goalLive = goal !== undefined;
   const permanentTabs = useMemo<PermanentTab[]>(() => [
     ...(goalLive ? ["goal" as const] : []),
     ...(queuedItems.length ? ["queue" as const] : []),
+    ...(monitorCount ? ["monitors" as const] : []),
     ...(subagents.length ? ["subagents" as const] : []),
-  ], [goalLive, queuedItems.length, subagents.length]);
+  ], [goalLive, monitorCount, queuedItems.length, subagents.length]);
   const availableTabs = useMemo<ActivityTab[]>(() => [
     ...permanentTabs,
     ...(commandsActive ? ["commands" as const] : []),
@@ -146,7 +154,7 @@ export function ActivityPanel({
   const failedAgents = subagents.filter((item) => item.status === "failed").length;
   const stoppedAgents = subagents.filter((item) => item.status === "stopped").length;
   const showTabs = availableTabs.length > 1;
-  const title = tab === "commands" ? "命令" : tab === "goal" ? "目标" : tab === "queue" ? "队列" : "代理";
+  const title = tab === "commands" ? "命令" : tab === "goal" ? "目标" : tab === "queue" ? "队列" : tab === "monitors" ? "监控" : "代理";
   const waitingCount = queuedItems.filter((item) => item.status === "queued").length;
   const toggleExpanded = (): void => setExpanded((value) => !value);
   const toggleLabel = tab === "commands"
@@ -155,6 +163,8 @@ export function ActivityPanel({
       ? goalToggleLabel(goal)
       : tab === "queue"
         ? (waitingCount ? `${waitingCount} 条待发` : "正在发送")
+        : tab === "monitors"
+          ? `${monitorCount} 项监控中`
         : runningAgents
           ? `${runningAgents} 个运行中`
           : failedAgents
@@ -189,6 +199,9 @@ export function ActivityPanel({
             ) : null}
             {permanentTabs.includes("queue") ? (
               <button className={tab === "queue" ? "active" : ""} type="button" role="tab" aria-selected={tab === "queue"} onClick={() => { setTab("queue"); setExpanded(true); }}>队列 <small>{queuedItems.length}</small></button>
+            ) : null}
+            {permanentTabs.includes("monitors") ? (
+              <button className={tab === "monitors" ? "active" : ""} type="button" role="tab" aria-selected={tab === "monitors"} onClick={() => { setTab("monitors"); setExpanded(true); }}>监控 <small>{monitorCount}</small></button>
             ) : null}
             {permanentTabs.includes("subagents") ? (
               <button className={tab === "subagents" ? "active" : ""} type="button" role="tab" aria-selected={tab === "subagents"} onClick={() => { setTab("subagents"); setExpanded(true); }}>代理</button>
@@ -279,6 +292,8 @@ export function ActivityPanel({
             })}
             <li className="composer-queue-hint"><Clock size={10} />当前回复结束后按顺序发送；↑ 立即介入这一轮</li>
           </ol>
+        ) : tab === "monitors" ? (
+          <MonitorList monitors={monitors ?? []} onStop={onStopMonitor} />
         ) : (
           <ol className="composer-subagent-list">
             {subagents.map((activity) => (

@@ -133,6 +133,8 @@ function eventChangesSnapshot(event: RuntimeEvent): boolean {
     || event.type === "tool_finished"
     || event.type === "plan_approval_updated"
     || event.type === "goal_updated"
+    || event.type === "background_wait_updated"
+    || event.type === "background_monitors_updated"
     || event.type === "subagents_updated"
     || event.type === "project_updated"
     || event.type === "metrics_updated"
@@ -162,6 +164,8 @@ export class RuntimeServer {
   private readonly runningRuntimes = new Set<string>();
   private readonly settlingWorkers = new Set<string>();
   private readonly backgroundWaitRuntimes = new Set<string>();
+  /** 还有监控在跑的会话。它们看着空闲，但回收会连监控一起关掉。 */
+  private readonly monitoringRuntimes = new Set<string>();
   private readonly wakingWaitWorkers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly abortedWaitWorkers = new Set<string>();
   private readonly backgroundWaitWakeGraceMs: number;
@@ -328,6 +332,10 @@ export class RuntimeServer {
         this.retireExcessIdleRuntimes(runtimeId);
       }
     }
+    if (runtimeId && event.type === "background_monitors_updated") {
+      if (event.monitors.length > 0) this.monitoringRuntimes.add(runtimeId);
+      else if (this.monitoringRuntimes.delete(runtimeId)) this.retireExcessIdleRuntimes(runtimeId);
+    }
     if (runtimeId && event.type === "background_wait_updated") {
       if (event.backgroundWait.waiting) {
         this.clearWakingWaitWorker(runtimeId);
@@ -397,6 +405,8 @@ export class RuntimeServer {
     else this.runningRuntimes.delete(runtimeId);
     if (snapshot.backgroundWait?.waiting) this.backgroundWaitRuntimes.add(runtimeId);
     else this.backgroundWaitRuntimes.delete(runtimeId);
+    if (snapshot.backgroundMonitors?.length) this.monitoringRuntimes.add(runtimeId);
+    else this.monitoringRuntimes.delete(runtimeId);
     if (snapshot.runtimeInspection?.memory?.state === "running") this.memoryBusyRuntimes.add(runtimeId);
     else this.memoryBusyRuntimes.delete(runtimeId);
     // Subagent liveness is process-local. A persisted snapshot may contain a
@@ -506,6 +516,7 @@ export class RuntimeServer {
     this.runningRuntimes.delete(runtimeId);
     this.settlingWorkers.delete(runtimeId);
     this.backgroundWaitRuntimes.delete(runtimeId);
+    this.monitoringRuntimes.delete(runtimeId);
     this.clearWakingWaitWorker(runtimeId);
     this.abortedWaitWorkers.delete(runtimeId);
     this.pinnedUnflushedRuntimes.delete(runtimeId);
@@ -632,6 +643,7 @@ export class RuntimeServer {
   private isRuntimeBusy(id: string): boolean {
     return this.isRuntimeActivelyBusy(id)
       || this.backgroundWaitRuntimes.has(id)
+      || this.monitoringRuntimes.has(id)
       || this.wakingWaitWorkers.has(id)
       || this.sessionWatchHub.hasWatchers(id)
       || this.isUnflushedPinned(id);
@@ -1566,6 +1578,8 @@ export class RuntimeServer {
         return runtime.compactNow(command.instructions);
       case "remove_original_session_item":
         return runtime.removeOriginalSessionItem(command.entryId);
+      case "stop_background_monitor":
+        return runtime.stopBackgroundMonitor(command.id, command.source);
       case "stop_subagent":
         return runtime.stopSubagent(command.id, command.background);
       case "resume_subagent":
@@ -1675,6 +1689,7 @@ export class RuntimeServer {
     this.runningRuntimes.clear();
     this.settlingWorkers.clear();
     this.backgroundWaitRuntimes.clear();
+    this.monitoringRuntimes.clear();
     for (const timer of this.wakingWaitWorkers.values()) clearTimeout(timer);
     this.wakingWaitWorkers.clear();
     this.abortedWaitWorkers.clear();

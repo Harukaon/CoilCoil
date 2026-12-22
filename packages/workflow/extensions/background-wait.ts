@@ -14,6 +14,31 @@ export interface BackgroundWaitCancelRequest {
   completion?: Promise<void>;
 }
 
+/** Every monitor still watching, whether or not the agent is suspended on it. */
+export const BACKGROUND_MONITORS_CHANNEL = "coilcoil:background-monitors:state:v1";
+export const BACKGROUND_MONITOR_STOP_CHANNEL = "coilcoil:background-monitors:stop:v1";
+
+export type BackgroundMonitorSource = "terminal" | "session";
+
+export interface ActiveBackgroundMonitor {
+  id: string;
+  description: string;
+  startedAt: number;
+}
+
+export interface BackgroundMonitorsState {
+  source: BackgroundMonitorSource;
+  monitors: readonly ActiveBackgroundMonitor[];
+}
+
+/** The owner of `source` sets `stopped` synchronously, then finishes process cleanup. */
+export interface BackgroundMonitorStopRequest {
+  source: BackgroundMonitorSource;
+  id: string;
+  stopped?: boolean;
+  completion?: Promise<void>;
+}
+
 export interface BackgroundWakeFailure {
   error: string;
 }

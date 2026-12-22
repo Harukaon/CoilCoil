@@ -18,6 +18,7 @@ import type {
   ProjectSnapshot,
   RuntimeConfiguration,
   SessionSnapshot,
+  BackgroundMonitor,
   SubagentActivity,
 } from "@coilcoil/runtime-protocol";
 import { useChatContentWidth } from "../../hooks/useChatContentWidth";
@@ -99,6 +100,7 @@ export function ConversationPane({
   onAbort,
   onStopGoal,
   onPromoteQueuedPrompt,
+  onStopMonitor,
   onStopSubagent,
   onResumeSubagent,
   queuedPrompts,
@@ -155,6 +157,7 @@ export function ConversationPane({
   onAbort: () => void;
   onStopGoal: () => void;
   onPromoteQueuedPrompt: (id: string) => void;
+  onStopMonitor: (monitor: BackgroundMonitor) => Promise<void>;
   onStopSubagent: (activity: SubagentActivity) => void;
   onResumeSubagent: (activity: SubagentActivity) => void;
   queuedPrompts: ChatMessage[];
@@ -386,6 +389,8 @@ export function ConversationPane({
               goal={snapshot?.goal}
               subagents={subagents}
               queued={queuedPrompts}
+              monitors={snapshot?.backgroundMonitors}
+              onStopMonitor={onStopMonitor}
               commands={slashMenu.slashActive ? slashMenu.filteredItems : undefined}
               commandIndex={slashMenu.itemIndex}
               onSelectCommand={slashMenu.selectItem}
@@ -401,7 +406,6 @@ export function ConversationPane({
             variant="footer"
             project={project}
             running={running}
-            backgroundWaiting={snapshot?.backgroundWait?.waiting}
             aborting={snapshot?.aborting}
             goalActive={snapshot?.goal?.status === "running"}
             loading={loading}

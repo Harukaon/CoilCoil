@@ -1651,6 +1651,15 @@ export interface MoveSessionResult {
   session: SessionSummary;
 }
 
+/** 仍在后台运行的一项监控。停止会话不影响它，只能单独停止。 */
+export interface BackgroundMonitor {
+  id: string;
+  /** 监控来自本会话的后台命令，还是总管对其他会话的跟踪。 */
+  source: "terminal" | "session";
+  description: string;
+  startedAt: number;
+}
+
 export interface BackgroundWaitState {
   waiting: boolean;
   monitorIds: string[];
@@ -1679,6 +1688,7 @@ export interface SessionSnapshot {
   goal?: GoalState;
   /** A background monitor owns the next wake-up; the model itself is idle. */
   backgroundWait?: BackgroundWaitState;
+  backgroundMonitors?: BackgroundMonitor[];
   /** A stop was delivered; the turn is winding down and may still be finishing a tool. */
   aborting?: boolean;
   /** Latest preflight/turn error message if the last prompt failed before producing a reply. */
@@ -1799,6 +1809,7 @@ export type RuntimeCommand =
   | { type: "run_compaction_now"; instructions?: string }
   | { type: "remove_original_session_item"; entryId: string }
   | { type: "stop_subagent"; id: string; background: boolean }
+  | { type: "stop_background_monitor"; id: string; source: BackgroundMonitor["source"] }
   | { type: "resume_subagent"; id: string }
   | { type: "get_session_storage" }
   | { type: "start_session_image_cleanup" }
@@ -1846,7 +1857,12 @@ export type RuntimeEvent =
   | { type: "message_delta"; id: string; field: "text" | "thinking"; delta: string; revision: number }
   | { type: "message_finished"; message: ChatMessage; revision: number }
   /** `text` is present when the runtime is handing the message back for the composer to keep. */
-  | { type: "message_rejected"; id: string; revision: number; text?: string; promptDocument?: PromptDocument }
+  | {
+      type: "message_rejected"; id: string; revision: number; text?: string; promptDocument?: PromptDocument;
+      images?: PromptImage[];
+      /** 用户点了停止，这条没发出去：内容要放回输入框，不能只从队列里消失。 */
+      returned?: boolean;
+    }
   /** A steered message Pi took for the running turn; it lands when the turn ends. */
   | { type: "message_steering"; id: string; text: string; promptDocument?: PromptDocument; images?: PromptImage[]; timestamp: number; revision: number }
   | { type: "tool_started"; tool: ToolRun }
@@ -1855,6 +1871,7 @@ export type RuntimeEvent =
   | { type: "plan_approval_updated"; plan?: PlanApprovalState }
   | { type: "goal_updated"; goal?: GoalState }
   | { type: "background_wait_updated"; backgroundWait: BackgroundWaitState }
+  | { type: "background_monitors_updated"; monitors: BackgroundMonitor[] }
   | { type: "subagents_updated"; subagents: SubagentActivity[] }
   | { type: "project_updated"; project: ProjectSnapshot }
   | {

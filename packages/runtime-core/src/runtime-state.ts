@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   type AgentMode,
+  type BackgroundMonitor,
   type BackgroundWaitState,
   type ChatMessage,
   type GoalState,
@@ -129,6 +130,7 @@ export interface ActiveSession {
   /** Live `/goal` loop state, mirrored from the workflow extension. */
   goal?: GoalState;
   backgroundWait?: BackgroundWaitState;
+  backgroundMonitors?: BackgroundMonitor[];
   /** 配置的总结模型当前解析不出来，这个会话的总结已回退到会话模型。 */
   summarizationModelUnavailable?: boolean;
   /**

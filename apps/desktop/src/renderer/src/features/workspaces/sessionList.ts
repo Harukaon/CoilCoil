@@ -69,6 +69,8 @@ export interface WorkspaceActivitySummary {
   running: number;
   /** Finished while the user was looking somewhere else. */
   unread: number;
+  /** 没在回复，但还有后台监控在跑。 */
+  monitoring: number;
 }
 
 /**
@@ -81,10 +83,11 @@ export interface WorkspaceActivitySummary {
  */
 export function summarizeWorkspaceActivity(
   sessions: readonly SessionSummary[] | undefined,
-  activity: Record<string, { running: boolean; unread: boolean } | undefined>,
+  activity: Record<string, { running: boolean; unread: boolean; monitoring?: boolean } | undefined>,
 ): WorkspaceActivitySummary {
   let running = 0;
   let unread = 0;
+  let monitoring = 0;
   for (const session of sessions ?? []) {
     // 置顶的对话已经不在这个文件夹底下了，它自己那一行会说它在跑。再算进文件夹
     // 的角标，就成了「1 个对话运行中」底下一行都没有。
@@ -93,14 +96,16 @@ export function summarizeWorkspaceActivity(
     if (!state) continue;
     if (state.running) running += 1;
     else if (state.unread) unread += 1;
+    else if (state.monitoring) monitoring += 1;
   }
-  return { running, unread };
+  return { running, unread, monitoring };
 }
 
 /** What the folder row should show, or nothing when the workspace is quiet. */
 export function workspaceActivityLabel(summary: WorkspaceActivitySummary): string | undefined {
   if (summary.running) return `${summary.running} 个对话运行中`;
   if (summary.unread) return `${summary.unread} 个对话有新回复`;
+  if (summary.monitoring) return `${summary.monitoring} 个对话监控中`;
   return undefined;
 }
 
@@ -118,22 +123,23 @@ export function unreadConversationCount(activity: Record<string, { running: bool
   return unread;
 }
 
-export type ConversationStatusKind = "running" | "unread" | "pinned" | "none";
+export type ConversationStatusKind = "running" | "unread" | "monitoring" | "pinned" | "none";
 
 /**
  * Which marker a conversation row carries.
  *
- * Running beats unread beats the pin. What a row most needs to say is whether
+ * Running beats unread beats monitoring beats the pin. What a row most needs to say is whether
  * the agent is still working, and then whether what it finished has been read;
  * the pin is only worth a slot when nothing is happening, and in the pinned
  * section it is the least surprising thing about the row anyway.
  */
 export function conversationStatusKind(
-  activity: { running: boolean; unread: boolean } | undefined,
+  activity: { running: boolean; unread: boolean; monitoring?: boolean } | undefined,
   pinned: boolean,
 ): ConversationStatusKind {
   if (activity?.running) return "running";
   if (activity?.unread) return "unread";
+  if (activity?.monitoring) return "monitoring";
   return pinned ? "pinned" : "none";
 }
 

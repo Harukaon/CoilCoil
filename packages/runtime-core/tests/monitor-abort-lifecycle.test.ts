@@ -309,7 +309,7 @@ test("the model can register a monitor normally and explicitly wait in a later t
   assert.equal(events.some((event) => event.type === "runtime_error"), false);
 });
 
-test("real runtime Stop cancels an idle monitor, prevents its later wake-up, and accepts the next user turn", {
+test("real runtime Stop keeps the monitor; stopping the monitor itself prevents its wake-up", {
   timeout: 20_000,
 }, async (t) => {
   const { runtime, internal, events, waitUntil, requests, release } = await realRuntime(t);
@@ -327,7 +327,13 @@ test("real runtime Stop cancels an idle monitor, prevents its later wake-up, and
   assert.equal(result.aborted, true);
   assert.equal(internal.active.backgroundWait?.waiting, false);
   await internal.active.abortInFlight;
-  assert.throws(() => process.kill(pid!, 0), { code: "ESRCH" }, "the owned watcher process must be cleaned up");
+  assert.doesNotThrow(() => process.kill(pid!, 0), "stopping the reply leaves the watcher running");
+  const [monitor] = (await runtime.snapshot()).backgroundMonitors ?? [];
+  assert.ok(monitor);
+  assert.deepEqual(await runtime.stopBackgroundMonitor(monitor.id, monitor.source), { stopped: true });
+  assert.deepEqual((await runtime.snapshot()).backgroundMonitors, []);
+  assert.deepEqual(await runtime.stopBackgroundMonitor(monitor.id, monitor.source), { stopped: false });
+  await waitUntil(() => { try { process.kill(pid!, 0); return false; } catch { return true; } });
   release();
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(requests(), 1, "the stopped watcher cannot wake a new model request");
@@ -362,7 +368,7 @@ test("real monitor output wakes an idle AgentSession exactly once after a silent
   assert.equal(events.some((event) => event.type === "runtime_error"), false);
 });
 
-test("typing /goal stop cancels the real idle watcher and prevents a later model wake-up", { timeout: 20_000 }, async (t) => {
+test("typing /goal stop ends the loop while its monitor still delivers one result", { timeout: 20_000 }, async (t) => {
   const { runtime, internal, events, waitUntil, requests, release } = await realRuntime(t);
   await runtime.prompt("/goal Wait for readiness and inspect the result");
   await waitUntil(() => internal.active.backgroundWait?.waiting === true && !internal.active.session.isStreaming);
@@ -371,9 +377,12 @@ test("typing /goal stop cancels the real idle watcher and prevents a later model
   await runtime.prompt("/goal stop");
   assert.equal(internal.active.goal, undefined);
   assert.equal(internal.active.backgroundWait?.waiting, false);
+  assert.equal(internal.active.backgroundMonitors?.length, 1);
   release();
+  await waitUntil(() => requests() === 2 && !internal.active.session.isStreaming);
   await new Promise((resolve) => setTimeout(resolve, 400));
-  assert.equal(requests(), 1);
+  assert.equal(requests(), 2);
+  assert.equal(internal.active.goal, undefined);
   assert.equal(events.some((event) => event.type === "runtime_error"), false);
 });
 
@@ -403,7 +412,7 @@ test("a new user message starts immediately during monitor wait and the original
   assert.equal(events.some((event) => event.type === "runtime_error"), false);
 });
 
-test("a monitor remains cancellable after a new user turn releases its explicit wait", { timeout: 20_000 }, async (t) => {
+test("a monitor stays listed and stoppable after a new user turn releases its explicit wait", { timeout: 20_000 }, async (t) => {
   const { runtime, internal, waitUntil, requests } = await realRuntime(t);
   await runtime.prompt("Watch readiness and wait");
   await waitUntil(() => internal.active.backgroundWait?.waiting === true && !internal.active.session.isStreaming);
@@ -411,6 +420,7 @@ test("a monitor remains cancellable after a new user turn releases its explicit 
   await waitUntil(() => requests() === 2 && !internal.active.session.isStreaming);
   assert.equal(internal.active.backgroundWait?.waiting, false);
   assert.equal((await runtime.snapshot()).running, false);
-  assert.equal((await runtime.abort()).aborted, true, "the still-live watcher remains cancellable after independent work");
-  await internal.active.abortInFlight;
+  const [monitor] = (await runtime.snapshot()).backgroundMonitors ?? [];
+  assert.ok(monitor, "the monitor is still shown after the user's message was answered");
+  assert.deepEqual(await runtime.stopBackgroundMonitor(monitor.id, monitor.source), { stopped: true });
 });

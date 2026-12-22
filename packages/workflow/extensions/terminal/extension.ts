@@ -24,7 +24,8 @@ import { createNoticeDispatcher } from "./notify.ts";
 import { createTerminalMonitorRegistry } from "./monitor.ts";
 import { registerTerminalMonitorTool } from "./monitor-tool.ts";
 import { BACKGROUND_WAIT_CANCEL_CHANNEL, BACKGROUND_WAIT_STATE_CHANNEL, BACKGROUND_WAKE_FAILURE_CHANNEL,
-  type BackgroundWaitCancelRequest } from "../background-wait.ts";
+  BACKGROUND_MONITORS_CHANNEL, BACKGROUND_MONITOR_STOP_CHANNEL,
+  type BackgroundMonitorsState, type BackgroundMonitorStopRequest, type BackgroundWaitCancelRequest } from "../background-wait.ts";
 import {
   appendOutput,
   armNotification,
@@ -113,8 +114,12 @@ export default function terminalExtension(pi: ExtensionAPI): void {
       }
     },
   });
+  let waiting = false;
   const monitors = createTerminalMonitorRegistry({
+    onActiveChange: (active) => pi.events.emit(BACKGROUND_MONITORS_CHANNEL,
+      { source: "terminal", monitors: active } satisfies BackgroundMonitorsState),
     onWaitingChange: (state) => {
+      waiting = state.waiting;
       record("waiting_changed", { waiting: state.waiting, monitorIds: state.monitorIds });
       pi.events.emit(BACKGROUND_WAIT_STATE_CHANNEL, state);
     },
@@ -146,17 +151,23 @@ export default function terminalExtension(pi: ExtensionAPI): void {
   pi.on("agent_start", () => {
     notices.setAgentRunning(true);
   });
-  const cancelBackgroundWork = (): { cancelled: boolean; completion: Promise<void> } => {
+  /**
+   * Stopping the conversation ends this turn's own work: commands it left
+   * running, undelivered notices, and any suspended wait. Monitors are the
+   * user's to stop one by one, so they and the processes they watch survive.
+   */
+  const releaseBackgroundWork = (): { cancelled: boolean; completion: Promise<void> } => {
     const startedAt = Date.now();
     stopGeneration += 1;
-    const owned = [...new Set([...foregroundTerminals, ...[...ownedMonitorTerminals]
-      .flatMap((id) => sessions.get(id) ? [sessions.get(id)!] : [])])].filter(isRunning);
-    const cancelled = owned.length > 0 || notices.pendingCount() > 0
-      || monitors.list().some((monitor) => monitor.status === "watching")
+    const watched = new Set(monitors.list().flatMap((monitor) => monitor.status === "watching" ? [monitor.terminalId] : []));
+    // A watcher whose monitor has not registered yet belongs to the stopped turn.
+    const started = [...foregroundTerminals, ...[...ownedMonitorTerminals].flatMap((id) => sessions.get(id) ?? [])];
+    const owned = [...new Set(started)].filter((session) => isRunning(session) && !watched.has(session.id));
+    const cancelled = owned.length > 0 || notices.pendingCount() > 0 || waiting
       || [...sessions.values()].some((session) => session.notifications.some((item) => !item.fired));
     if (cancelled) record("cancellation_started", { processCount: owned.length, pendingNotices: notices.pendingCount(),
-      monitorCount: monitors.list().filter((monitor) => monitor.status === "watching").length });
-    monitors.cancelAll();
+      monitorCount: watched.size });
+    monitors.releaseWait(monitors.list().map((monitor) => monitor.terminalId));
     notices.clear();
     for (const session of sessions.values()) {
       clearNotificationTimers(session);
@@ -179,7 +190,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
   };
   const unsubscribeCancellation = pi.events.on(BACKGROUND_WAIT_CANCEL_CHANNEL, (raw) => {
     const request = raw as BackgroundWaitCancelRequest;
-    const result = cancelBackgroundWork();
+    const result = releaseBackgroundWork();
     if (result.cancelled) {
       request.cancelled = true;
       const previous = request.completion;
@@ -188,9 +199,19 @@ export default function terminalExtension(pi: ExtensionAPI): void {
         : result.completion;
     }
   });
+  const unsubscribeMonitorStop = pi.events.on(BACKGROUND_MONITOR_STOP_CHANNEL, (raw) => {
+    const request = raw as BackgroundMonitorStopRequest;
+    if (request.source !== "terminal"
+      || !monitors.list().some((monitor) => monitor.id === request.id && monitor.status === "watching")) return;
+    record("stopped_by_user", { monitorId: request.id });
+    request.stopped = true;
+    request.completion = stopMonitor(request.id).then(({ session, cleanup }) => {
+      if (cleanup && session?.status === "cleanup_failed") throw new Error(`监控进程未能停止：${session.name}`);
+    });
+  });
   pi.on("agent_settled", async (event) => {
     try {
-      if (event.aborted) await cancelBackgroundWork().completion;
+      if (event.aborted) await releaseBackgroundWork().completion;
     } finally {
       foregroundTerminals.clear();
       notices.setAgentRunning(false);
@@ -478,7 +499,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
     };
   };
 
-  const { monitorTerminal, waitForMonitors } = registerTerminalMonitorTool(pi, {
+  const { monitorTerminal, waitForMonitors, stopMonitor } = registerTerminalMonitorTool(pi, {
     monitors, notices, ownedMonitorTerminals, findSession, publishTerminalState, startManagedSession,
     getSession: (id) => sessions.get(id),
     isActive: () => active,
@@ -647,6 +668,7 @@ export default function terminalExtension(pi: ExtensionAPI): void {
   pi.on("session_shutdown", async () => {
     active = false;
     unsubscribeCancellation();
+    unsubscribeMonitorStop();
     monitors.dispose();
     notices.dispose();
     for (const session of sessions.values()) {

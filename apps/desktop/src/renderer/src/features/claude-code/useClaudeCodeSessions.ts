@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSelection, SessionSummary } from "@coilcoil/runtime-protocol";
 import type { ClaudeCodeAvailability, ClaudeCodeSession, ClaudeCodeSshTarget } from "../../../../shared/claude-code";
 import { ClaudeCodeSelectionController, mergeClaudeCodeSessions } from "./claudeCodeSessions";
-import type { SessionActivityState } from "../workspaces/WorkspaceSidebar";
+import type { SessionActivityState } from "../workspaces/sessionActivity";
 
 export interface ClaudeCodeSelection {
   cwd: string;
