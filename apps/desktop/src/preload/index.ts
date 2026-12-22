@@ -116,6 +116,8 @@ const BROWSER_IMPORT_COOKIES_CHANNEL = "browser:import-cookies";
 const BROWSER_DATA_STATS_CHANNEL = "browser:data-stats";
 const BROWSER_SAVED_LOGINS_CHANNEL = "browser:saved-logins";
 const BROWSER_DATA_CLEAR_CHANNEL = "browser:data-clear";
+const BROWSER_CACHE_SIZE_CHANNEL = "browser:cache-size";
+const BROWSER_CACHE_CLEAR_CHANNEL = "browser:cache-clear";
 const TERMINAL_STATE_CHANNEL = "terminal:state";
 const TERMINAL_DATA_CHANNEL = "terminal:data";
 const TERMINAL_GET_CHANNEL = "terminal:get";
@@ -225,6 +227,8 @@ const api: CoilCoilDesktopApi = {
     ipcRenderer.invoke(BROWSER_IMPORT_COOKIES_CHANNEL, input) as Promise<BrowserImportSummary>,
   getBrowserDataStats: () => ipcRenderer.invoke(BROWSER_DATA_STATS_CHANNEL) as Promise<BrowserDataStats>,
   listSavedLogins: () => ipcRenderer.invoke(BROWSER_SAVED_LOGINS_CHANNEL) as Promise<SavedLoginSummary[]>,
+  getBrowserCacheBytes: () => ipcRenderer.invoke(BROWSER_CACHE_SIZE_CHANNEL) as Promise<number>,
+  clearBrowserCache: () => ipcRenderer.invoke(BROWSER_CACHE_CLEAR_CHANNEL) as Promise<number>,
   clearBrowserData: () => ipcRenderer.invoke(BROWSER_DATA_CLEAR_CHANNEL) as Promise<BrowserDataStats>,
   onBrowserStateUpdated: (listener: (state: BrowserStateSnapshot) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, state: BrowserStateSnapshot): void => listener(state);

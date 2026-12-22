@@ -1,4 +1,4 @@
-import { Activity, ArrowLeft, Bot, ClipboardPaste, Compass, FileJson, Keyboard, LoaderCircle, LogOut, Network, Palette, Plus, Power, RefreshCw, Settings, Smartphone, Sparkles, Trash2 } from "lucide-react";
+import { Activity, ArrowLeft, Bot, ClipboardPaste, Compass, FileJson, HardDrive, Keyboard, LoaderCircle, LogOut, Network, Palette, Plus, Power, RefreshCw, Settings, Smartphone, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent } from "react";
 import type {
@@ -30,6 +30,7 @@ import { platformComputerLabel, rendererPlatform } from "../../platform";
 import { RemoteSettings } from "./RemoteSettings";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { SkillSettings } from "./SkillSettings";
+import { StorageSettings } from "./StorageSettings";
 import { SubagentSettings } from "./SubagentSettings";
 import "./settings.css";
 import { Checkbox, Field, TextArea, TextField } from "../../ui/form";
@@ -37,7 +38,7 @@ import { Checkbox, Field, TextArea, TextField } from "../../ui/form";
 /** Keep in step with the sidebar width in mobile.css. */
 const SETTINGS_MOBILE_SIDEBAR_WIDTH = 220;
 
-type SettingsSection = "models" | "subagents" | "mcp" | "skills" | "shortcuts" | "remote" | "appearance";
+type SettingsSection = "models" | "subagents" | "mcp" | "skills" | "shortcuts" | "remote" | "storage" | "appearance";
 const MASKED_SECRET_VALUE = "••••••";
 const SETTINGS_SIDEBAR_WIDTH_KEY = "coilcoil.settings-sidebar-width";
 const DEFAULT_SETTINGS_SIDEBAR_WIDTH = 220;
@@ -710,6 +711,7 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
               时把这个按钮放回去即可。 */}
           {mobile ? null : <button className={section === "remote" ? "active" : ""} type="button" onClick={() => setSection("remote")}><Smartphone size={15} />远程控制</button>}
           <button className={section === "appearance" ? "active" : ""} type="button" onClick={() => setSection("appearance")}><Palette size={15} />外观</button>
+          <button className={section === "storage" ? "active" : ""} type="button" onClick={() => setSection("storage")}><HardDrive size={15} />存储空间</button>
           {onReplayOnboarding && !mobile ? (
             <button className="settings-sidebar-replay" type="button" onClick={onReplayOnboarding}>
               <Compass size={14} />重新查看引导
@@ -725,13 +727,15 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
         <header className="settings-page-header window-drag">
           <div>
             <span className="settings-icon">
-              {shown === "models" ? <Settings size={17} /> : shown === "subagents" ? <Bot size={17} /> : shown === "mcp" ? <Network size={17} /> : shown === "appearance" ? <Palette size={17} /> : shown === "shortcuts" ? <Keyboard size={17} /> : shown === "remote" ? <Smartphone size={17} /> : <Sparkles size={17} />}
+              {shown === "models" ? <Settings size={17} /> : shown === "subagents" ? <Bot size={17} /> : shown === "mcp" ? <Network size={17} /> : shown === "appearance" ? <Palette size={17} /> : shown === "shortcuts" ? <Keyboard size={17} /> : shown === "storage" ? <HardDrive size={17} /> : shown === "remote" ? <Smartphone size={17} /> : <Sparkles size={17} />}
             </span>
             <div>
-              <h1 id="settings-title">{shown === "models" ? "模型与服务商" : shown === "subagents" ? "子 Agent" : shown === "mcp" ? "MCP" : shown === "appearance" ? "外观" : shown === "shortcuts" ? "快捷键" : shown === "remote" ? "远程控制" : "技能"}</h1>
+              <h1 id="settings-title">{shown === "models" ? "模型与服务商" : shown === "subagents" ? "子 Agent" : shown === "mcp" ? "MCP" : shown === "appearance" ? "外观" : shown === "shortcuts" ? "快捷键" : shown === "storage" ? "存储空间" : shown === "remote" ? "远程控制" : "技能"}</h1>
               <p>
                 {shown === "remote"
                   ? `从手机遥控这台 ${hostLabel}，配对码只在这里显示。`
+                  : shown === "storage"
+                  ? "查看占用、清理浏览器缓存和压缩旧图片。"
                   : shown === "subagents"
                   ? "为各个子 Agent 选择默认模型，或添加自定义子 Agent。"
                   : shown === "skills"
@@ -767,6 +771,8 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
           ) : shown === "remote" ? (
             <RemoteSettings />
 
+          ) : shown === "storage" ? (
+            <StorageSettings />
           ) : shown === "appearance" ? (
             <AppearanceSettings />
           ) : (

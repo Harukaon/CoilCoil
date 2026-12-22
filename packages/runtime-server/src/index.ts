@@ -26,6 +26,7 @@ import {
   processStartupData,
 } from "@coilcoil/diagnostics";
 import { selectWorkspaceSessionPath } from "./workspace-session.js";
+import { SessionImageCleanup } from "./session-image-cleanup.js";
 import { startLocalMcpServer, type LocalMcpServer } from "./local-mcp-server.js";
 import {
   WorkspaceSessionWatchHub,
@@ -151,6 +152,7 @@ export class RuntimeServer {
   private readonly createRuntimeId: () => string;
   private readonly runtimes = new Map<string, CoilCoilRuntime>();
   private readonly sessionPaths = new Map<string, string>();
+  private sessionImageCleanup?: SessionImageCleanup;
   private readonly runtimePaths = new Map<string, string>();
   private readonly runtimeWorkspaces = new Map<string, string>();
   private readonly drafts = new Map<string, SessionDraft>();
@@ -606,6 +608,14 @@ export class RuntimeServer {
       || this.backgroundWaitRuntimes.has(id)
       || this.wakingWaitWorkers.has(id)
       || this.settlingWorkers.has(id);
+  }
+
+  private sessionImages(): SessionImageCleanup {
+    return this.sessionImageCleanup ??= new SessionImageCleanup(
+      this.runtime.sessionDir,
+      (path) => this.sessionPaths.has(normalizeSessionPath(path)),
+      (sessionPath, error) => this.log.error("session-storage", "image_cleanup_failed", error, {}, { sessionPath }),
+    );
   }
 
   private isWorkerPathRunning(sessionPath: string): boolean {
@@ -1353,6 +1363,8 @@ export class RuntimeServer {
     if (command.type === "delete_workspace_sessions") return this.deleteWorkspaceSessions(command.cwd);
     // Git 面板的操作只认工作区，不借用任何会话的运行时：会话被回收了也照样能用。
     if (command.type === "git") return runGitAction(command.cwd, command.action);
+    if (command.type === "get_session_storage") return this.sessionImages().status();
+    if (command.type === "start_session_image_cleanup") return this.sessionImages().start();
     if (command.type === "open_session") return this.openSession(command.cwd, command.sessionPath);
     if (command.type === "open_workspace") return this.openWorkspace(command.cwd);
     if (command.type === "open_workspace_chief") return this.openWorkspaceChief(command.cwd, command.model);
@@ -1609,6 +1621,10 @@ export class RuntimeServer {
         return runtime.readProjectFile(command.path, command.maxBytes);
       case "git":
         return runGitAction(command.cwd, command.action);
+      case "get_session_storage":
+        return this.sessionImages().status();
+      case "start_session_image_cleanup":
+        return this.sessionImages().start();
       default: {
         const exhaustive: never = command;
         throw new Error(`未知运行时命令：${(exhaustive as { type?: string }).type ?? "unknown"}`);

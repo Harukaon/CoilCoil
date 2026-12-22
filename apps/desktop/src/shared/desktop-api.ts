@@ -542,6 +542,10 @@ export interface CoilCoilDesktopApi extends ClaudeCodeDesktopAPI, SshFilesDeskto
   getBrowserDataStats(): Promise<BrowserDataStats>;
   /** Origins and usernames of the imported logins; the passwords never leave main. */
   listSavedLogins(): Promise<SavedLoginSummary[]>;
+  /** 所有工作区的网页缓存占用，不含 Cookie 和本地存储。 */
+  getBrowserCacheBytes(): Promise<number>;
+  /** 只清网页缓存，不退出登录；返回清理后剩余的字节数。 */
+  clearBrowserCache(): Promise<number>;
   /** Sign the built-in browser out of everything, including saved logins. */
   clearBrowserData(): Promise<BrowserDataStats>;
   onBrowserStateUpdated(listener: (state: BrowserStateSnapshot) => void): () => void;

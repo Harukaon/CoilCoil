@@ -44,6 +44,7 @@ import { readMountedProjects, writeMountedProjects } from "./mounted-projects";
 import { canonicalWorkspacePath } from "./workspace-path";
 import { BrowserWorkspacePartitions } from "./browser-workspace-partitions";
 import { proxyEnvironment, refreshProxyEnvironment } from "./system-proxy";
+import { browserCacheBytes, clearBrowserCaches, trimBrowserCaches } from "./browser-cache";
 import { browserDataStats, clearBrowserData, importBrowserCookies, listImportableProfiles, savedLogins } from "./browser-import";
 import { saveProjectFile } from "./file-edit";
 import { closeAllFilePreviews, closeFilePreview, closeOwnerFilePreviews, openFilePreview, previewVideoRequest, windowPreviewOwner, PREVIEW_UPDATED_CHANNEL, type PreviewOwner } from "./file-preview";
@@ -183,6 +184,10 @@ const BROWSER_IMPORT_COOKIES_CHANNEL = "browser:import-cookies";
 const BROWSER_DATA_STATS_CHANNEL = "browser:data-stats";
 const BROWSER_SAVED_LOGINS_CHANNEL = "browser:saved-logins";
 const BROWSER_DATA_CLEAR_CHANNEL = "browser:data-clear";
+const BROWSER_CACHE_SIZE_CHANNEL = "browser:cache-size";
+const BROWSER_CACHE_CLEAR_CHANNEL = "browser:cache-clear";
+/** 启动后先让界面和会话恢复跑完，再检查网页缓存是否超限。 */
+const BROWSER_CACHE_TRIM_DELAY_MS = 60_000;
 const BROWSER_INPUT_CHANNEL = "browser:input";
 const BROWSER_DIALOG_REPLY_CHANNEL = "browser:dialog-reply";
 const BROWSER_SELECT_CHOOSE_CHANNEL = "browser:select-choose";
@@ -734,6 +739,8 @@ function remoteController(): RemoteAccessController {
           case BROWSER_DATA_STATS_CHANNEL: return browserDataStats(browser.partitionName());
           case BROWSER_SAVED_LOGINS_CHANNEL: return savedLogins(browser.partitionName());
           case BROWSER_DATA_CLEAR_CHANNEL: return clearBrowserData((name, data) => diagnosticLog().info("browser-data", name, data));
+          case BROWSER_CACHE_SIZE_CHANNEL: return browserCacheBytes();
+          case BROWSER_CACHE_CLEAR_CHANNEL: return clearBrowserCaches((name, data) => diagnosticLog().info("browser-data", name, data));
           case BROWSER_UI_VIEWPORT_CHANNEL: return undefined;
           default: break;
         }
@@ -1314,6 +1321,10 @@ app.whenReady().then(async () => {
   ipcMain.handle(BROWSER_DATA_CLEAR_CHANNEL, () => clearBrowserData(
     (name, data) => diagnosticLog().info("browser-data", name, data),
   ));
+  ipcMain.handle(BROWSER_CACHE_SIZE_CHANNEL, () => browserCacheBytes());
+  ipcMain.handle(BROWSER_CACHE_CLEAR_CHANNEL, () => clearBrowserCaches(
+    (name, data) => diagnosticLog().info("browser-data", name, data),
+  ));
   ipcMain.handle(BROWSER_UI_VIEWPORT_CHANNEL, (event, viewport: BrowserUiViewport): void => {
     // Renderer cleanup can race the window's closed event during dev reload/quit.
     browserRuntimes.get(event.sender.id)?.setUiViewport(viewport);
@@ -1404,6 +1415,10 @@ app.whenReady().then(async () => {
   // A VPN that comes up after launch should be picked up without a relaunch;
   // the value is read again every time the runtime child is spawned.
   setInterval(() => { void refreshProxyEnvironment(noteProxy); }, 45_000).unref();
+  setTimeout(() => {
+    void trimBrowserCaches((name, data) => diagnosticLog().info("browser-data", name, data))
+      .catch((error: unknown) => diagnosticLog().error("browser-data", "browser_cache_trim_failed", error));
+  }, BROWSER_CACHE_TRIM_DELAY_MS).unref();
   processHealthMonitor = new ProcessHealthMonitor({
     sample: () => app.getAppMetrics().map((metric) => ({
       pid: metric.pid,

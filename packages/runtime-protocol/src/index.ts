@@ -1702,6 +1702,17 @@ export interface WorkspaceSnapshot {
   snapshot?: SessionSnapshot;
 }
 
+/** 会话文件占用，以及旧图片压缩的进度（没在运行时是上一次的结果）。 */
+export interface SessionStorageStatus {
+  sessionBytes: number;
+  running: boolean;
+  processedFiles: number;
+  totalFiles: number;
+  images: number;
+  savedBytes: number;
+  failedFiles: number;
+}
+
 export type RuntimeCommand =
   | { type: "bootstrap" }
   | { type: "get_configuration" }
@@ -1789,6 +1800,8 @@ export type RuntimeCommand =
   | { type: "remove_original_session_item"; entryId: string }
   | { type: "stop_subagent"; id: string; background: boolean }
   | { type: "resume_subagent"; id: string }
+  | { type: "get_session_storage" }
+  | { type: "start_session_image_cleanup" }
   | { type: "list_sessions"; cwd: string }
   | { type: "list_archived_sessions"; cwd: string }
   | { type: "archive_session"; cwd: string; sessionPath: string }

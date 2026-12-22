@@ -49,6 +49,8 @@ export const REMOTE_INVOKE_CHANNELS = [
   "browser:data-stats",
   "browser:saved-logins",
   "browser:data-clear",
+  "browser:cache-size",
+  "browser:cache-clear",
   "browser:ui-viewport",
   "terminal:get",
   "terminal:create",
@@ -318,6 +320,8 @@ export function bridgeScript(platform: DesktopPlatform): string {
     importBrowserCookies: function (input) { return invoke("browser:import-cookies", [input]); },
     getBrowserDataStats: function () { return invoke("browser:data-stats", []); },
     listSavedLogins: function () { return invoke("browser:saved-logins", []); },
+    getBrowserCacheBytes: function () { return invoke("browser:cache-size", []); },
+    clearBrowserCache: function () { return invoke("browser:cache-clear", []); },
     clearBrowserData: function () { return invoke("browser:data-clear", []); },
 
     getTerminalSessions: function () { return invoke("terminal:get", []); },
