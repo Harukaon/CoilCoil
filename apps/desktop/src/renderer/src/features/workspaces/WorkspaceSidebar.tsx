@@ -34,6 +34,7 @@ import type { SessionActivityState } from "./sessionActivity";
 import { OrbitLoader } from "../../ui/loaders";
 import { WindowDragBar } from "../../ui/WindowDragBar";
 import { ArchivedSessionsDialog } from "./ArchivedSessionsDialog";
+import { SessionOriginIcon } from "./SessionOriginIcon";
 import { ConfirmDialog } from "../../ui/dialog";
 import { copyText } from "../files/pathActions";
 import { collectRecentSessions, DEFAULT_RECENT_ROWS, loadRecentSectionCollapsed, saveRecentSectionCollapsed, visibleRecentSessions } from "./recentSessions";
@@ -232,6 +233,7 @@ function CrossProjectSessionRow({ project, session, activity, pinned, variant, a
         {renaming ? (
           <div className={`conversation-row renaming ${variant}-conversation-row ${active ? "active" : ""}`}>
             {status ? <span className="conversation-status">{status}</span> : null}
+            <SessionOriginIcon session={session} />
             <TextField look="plain"
               ref={renameRef}
               className="conversation-rename-input"
@@ -253,6 +255,7 @@ function CrossProjectSessionRow({ project, session, activity, pinned, variant, a
         ) : (
           <button className={`conversation-row ${variant}-conversation-row ${active ? "active" : ""}`} type="button" onClick={onOpen}>
             {status ? <span className="conversation-status">{status}</span> : null}
+            <SessionOriginIcon session={session} />
             <SessionEngineIcon session={session} />
             <span className="conversation-title-text">{session.title}</span>
             <SessionRemoteBadge session={session} />
@@ -654,6 +657,7 @@ export function WorkspaceSidebar({
                       {renaming ? (
                         <div className={`conversation-row renaming ${project.path === activeProject?.path && isActiveSession(session) ? "active" : ""}`}>
                           {session.pinned ? <span className="conversation-status"><Pin size={11} strokeWidth={2} /></span> : null}
+                          <SessionOriginIcon session={session} />
                           <TextField look="plain"
                             ref={renameRef}
                             className="conversation-rename-input"
@@ -679,6 +683,7 @@ export function WorkspaceSidebar({
                           onClick={() => onOpenConversation(project, session)}
                         >
                           {status ? <span className="conversation-status">{status}</span> : null}
+                          <SessionOriginIcon session={session} />
                           <SessionEngineIcon session={session} />
                           <span className="conversation-title-text">{session.title}</span>
                           <SessionRemoteBadge session={session} />

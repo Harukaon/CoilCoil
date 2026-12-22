@@ -4,6 +4,7 @@ import type { ProjectSelection, SessionSummary } from "@coilcoil/runtime-protoco
 import { Modal } from "../../ui/dialog";
 import { filterArchivedSessionGroups, initialArchiveTarget, pendingArchiveTargets } from "./archiveSessions";
 import { TextField } from "../../ui/form";
+import { SessionOriginIcon } from "./SessionOriginIcon";
 import { countFeature } from "../../featureUse";
 
 function archivedTime(value: string | undefined): string {
@@ -134,7 +135,7 @@ export function ArchivedSessionsDialog({
                 ) : null}
                 {sessions.map((session) => (
                   <div className="archive-session" key={session.path}>
-                    <span><strong>{session.title}</strong><small>{archivedTime(session.archivedAt)}</small></span>
+                    <span><strong><SessionOriginIcon session={session} />{session.title}</strong><small>{archivedTime(session.archivedAt)}</small></span>
                     <button type="button" disabled={restoringPath === session.path} onClick={() => { void restore(project, session); }}>
                       {restoringPath === session.path ? <LoaderCircle className="spin" size={13} /> : <RotateCcw size={13} />}恢复
                     </button>
