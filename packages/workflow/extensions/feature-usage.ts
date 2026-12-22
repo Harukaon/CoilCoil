@@ -92,6 +92,7 @@ const TOOL_FEATURES: Record<string, (args: Args) => string[]> = {
     switch (args.action) {
       case "create": return text(args.prompt) && args.start !== false ? ["chat.new", "chat.send"] : ["chat.new"];
       case "send": return ["chat.send"];
+      case "stop": return text(args.message) ? ["chat.stop", "chat.send"] : ["chat.stop"];
       case "search": return ["session.search"];
       case "archive": return ["session.archive"];
       case "restore": return ["session.restore"];

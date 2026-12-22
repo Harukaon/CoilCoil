@@ -1100,3 +1100,59 @@ test("the chief is told where the feature counts are only when there are any", (
   assert.doesNotMatch(without, /feature-usage|undefined/);
   assert.ok(buildWorkspaceChiefPrompt("/workspace/demo", "/memory/LEDGER.md", summary).includes(`\`${summary}\``));
 });
+
+test("workspace_sessions stop reports exactly what the runtime confirmed", async () => {
+  const chief = createHarness(
+    [{ type: "custom", customType: SESSION_ROLE_ENTRY_TYPE, data: { version: 1, role: "chief" } }],
+    "/workspace/demo",
+    {},
+  );
+  const tool = chief.tools.get(WORKSPACE_SESSIONS_TOOL_NAME)!;
+  let data: Record<string, unknown> = {};
+  let requests = 0;
+  chief.events.on(WORKSPACE_CHIEF_RPC_REQUEST_CHANNEL, (raw) => {
+    const { requestId, action } = raw as { requestId: string; action: string };
+    assert.equal(action, "stop");
+    requests += 1;
+    chief.events.emit(`${WORKSPACE_CHIEF_RPC_REPLY_PREFIX}${requestId}`, {
+      version: 1, requestId, success: true, data: { session: { id: "w1", path: "/sessions/w1.jsonl", title: "跑偏的会话" }, returnedMessages: 0, ...data },
+    });
+  });
+  const stop = async (reply: Record<string, unknown>) => {
+    data = reply;
+    const result = await tool.execute("s", { action: "stop", sessionId: "w1" }, undefined, undefined, chief.ctx);
+    return { text: result.content[0].text, isError: result.isError };
+  };
+
+  const missing = await tool.execute("s0", { action: "stop" }, undefined, undefined, chief.ctx);
+  assert.equal(missing.isError, true);
+  assert.equal(requests, 0);
+
+  const stopped = await stop({
+    status: "stopped", returnedMessages: 2, message: { status: "sent" },
+    stillRunning: { monitors: ["等构建"], terminals: ["npm run\n dev"], subagents: [] },
+  });
+  assert.equal(stopped.isError, false);
+  assert.match(stopped.text, /^已停止 \[跑偏的会话\]\(coilcoil-session:/);
+  assert.match(stopped.text, /2 条排队消息已撤下/);
+  assert.match(stopped.text, /后台监控 1 个（「等构建」）；后台终端 1 个（「npm run dev」）/);
+  assert.match(stopped.text, /已作为新一轮发送/);
+
+  const idle = await stop({ status: "not_running", stillRunning: { monitors: [], terminals: [], subagents: [] } });
+  assert.equal(idle.isError, false);
+  assert.match(idle.text, /本来就没有在运行/);
+  assert.doesNotMatch(idle.text, /仍在后台运行|新消息/);
+
+  const slow = await stop({ status: "stopping", reason: "20 秒内没有确认停下", message: { status: "not_sent", reason: "会话没有确认停下" } });
+  assert.equal(slow.isError, true);
+  assert.match(slow.text, /^尚未确认/);
+  assert.match(slow.text, /新消息：未发送/);
+
+  const undelivered = await stop({ status: "stopped", message: { status: "not_sent", reason: "模型不可用" } });
+  assert.equal(undelivered.isError, true);
+  assert.match(undelivered.text, /^已停止[\s\S]*未发送：模型不可用/);
+
+  const prompt = buildWorkspaceChiefPrompt("/workspace/demo", "/memory/LEDGER.md");
+  assert.match(prompt, /workspace_sessions\(action="stop"\)/);
+  assert.match(prompt, /不要用 `send` 排队代替停止/);
+});

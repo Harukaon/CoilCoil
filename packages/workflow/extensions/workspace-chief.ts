@@ -78,8 +78,8 @@ export const CHIEF_FORBIDDEN_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const WorkspaceSessionsParams = Type.Object({
-  action: StringEnum(["list", "search", "read", "create", "send", "archive", "restore"], {
-    description: "list: list worker sessions in this workspace (paginated, compact by default); search: keyword-search workspace session histories; read: read compacted transcript lines of one session; create: create a visible worker session and optionally dispatch a kickoff prompt; send: send a follow-up message to an existing worker session; archive: archive one or more idle worker sessions out of the active sidebar list while preserving full history; restore: restore one or more archived worker sessions back into the active sidebar list",
+  action: StringEnum(["list", "search", "read", "create", "send", "stop", "archive", "restore"], {
+    description: "list: list worker sessions in this workspace (paginated, compact by default); search: keyword-search workspace session histories; read: read compacted transcript lines of one session; create: create a visible worker session and optionally dispatch a kickoff prompt; send: send a follow-up message to an existing worker session; stop: stop what a worker session is doing now, exactly like its stop button, and optionally pass message to redirect it once it has stopped; archive: archive one or more idle worker sessions out of the active sidebar list while preserving full history; restore: restore one or more archived worker sessions back into the active sidebar list",
   }),
   includeArchived: Type.Optional(Type.Boolean({
     description: "Include archived sessions. Defaults to false for list and true for search",
@@ -100,13 +100,13 @@ const WorkspaceSessionsParams = Type.Object({
     description: "Maximum matching sessions returned for action=search (default 15, max 50)",
   })),
   sessionPath: Type.Optional(Type.String({
-    description: "Target session file path for action=read, send, archive, or restore (alternative to sessionId)",
+    description: "Target session file path for action=read, send, stop, archive, or restore (alternative to sessionId)",
   })),
   sessionPaths: Type.Optional(Type.Array(Type.String(), {
     description: "Optional list of target session file paths for batch action=archive or action=restore",
   })),
   sessionId: Type.Optional(Type.String({
-    description: "Target session ID for action=read, send, archive, or restore (alternative to sessionPath)",
+    description: "Target session ID for action=read, send, stop, archive, or restore (alternative to sessionPath)",
   })),
   sessionIds: Type.Optional(Type.Array(Type.String(), {
     description: "Optional list of target session IDs for batch action=archive or action=restore (alternative to sessionPaths)",
@@ -133,10 +133,10 @@ const WorkspaceSessionsParams = Type.Object({
     description: "Optional deduplication key for action=create; repeated calls with the same key within 5 minutes reuse the created session instead of spawning duplicates",
   })),
   message: Type.Optional(Type.String({
-    description: "Follow-up instruction sent to the target worker session when action=send",
+    description: "Follow-up instruction for the target worker session. Required for action=send. Optional for action=stop: delivered as a new turn only after the session is confirmed stopped, and not delivered if the stop is not confirmed",
   })),
   queue: Type.Optional(Type.Boolean({
-    description: "When action=send and the target session is busy, queue the message instead of refusing (default false)",
+    description: "When action=send and the target session is busy, queue the message until the current turn ends instead of refusing (default false). Queueing never interrupts the running turn; use action=stop to stop or redirect it",
   })),
 });
 
@@ -162,7 +162,7 @@ const WorkspaceLedgerParams = Type.Object({
 });
 
 type WorkspaceSessionsInput = {
-  action: "list" | "search" | "read" | "create" | "send" | "archive" | "restore";
+  action: "list" | "search" | "read" | "create" | "send" | "stop" | "archive" | "restore";
   includeArchived?: boolean;
   status?: "all" | "running" | "idle";
   format?: "compact" | "full";
@@ -276,6 +276,8 @@ export function buildWorkspaceChiefPrompt(cwd: string, ledgerPath: string, featu
 - 你是**被动响应型总管**：只在用户明确要求新建会话、跟进或派发任务时，才调用 \`workspace_sessions\` 的 \`create\` 或 \`send\`；绝不擅自主动向其他会话发消息。
 - **会话归档与恢复**：当用户希望清理侧栏、收起已完工或临时派发的子会话时，可调用 \`workspace_sessions(action="archive")\`（支持用 \`sessionPaths\` 批量归档；仅归档已空闲的普通子会话，保留完整历史记录且不删文件）；需要把已归档会话重新拿回侧栏时，先用 \`list(includeArchived=true)\` 或 \`search\` 定位，再调用 \`workspace_sessions(action="restore")\` 恢复。同样遵循被动原则：只在用户要求或同意整理归档时操作，不擅自归档用户仍在使用的会话。
 - **并发改动提醒**：如果用户让你同时派发多个会修改同一工作区代码的会话，或已有运行中会话正在改代码，请在派发前或回报时简短提醒用户可能产生文件/Git 冲突，并建议错开或明确各自修改范围。
+- **停止与改派**：用户要求停止某个会话，或要求它改变方向时，直接调用 \`workspace_sessions(action="stop")\`，效果等同于用户在该会话里点「停止」；要改派就把新要求写进 \`message\`，系统会先确认停下，再把它作为新一轮发出。不要用 \`send\` 排队代替停止：排队消息要等当前任务跑完才会被处理。只在用户要求停止，或用户已改变主意、不再需要该任务时才停止；不要擅自停止用户自己的会话。
+- 停止后按工具返回如实汇报：未确认停下就说明仍在停止中，不要说已停止；返回中列出仍在运行的后台监控、后台终端或子 Agent 时，一并告诉用户。停止并改派后如需跟踪新一轮，重新调用 \`session_monitor(action="start")\`。
 - 如果 \`workspace_sessions(action="send")\` 提示目标会话正在运行中，先如实告知用户，不要擅自加 \`queue: true\` 强行插队，除非用户明确同意排队。
 
 ## 子会话监控与自动验收（session_monitor）
@@ -353,7 +355,7 @@ async function chiefRpc(
         : "工作区会话请求失败。";
       finish(() => rejectPromise(new Error(message)));
     });
-    const timeoutMessage = action === "create" || action === "send"
+    const timeoutMessage = action === "create" || action === "send" || action === "stop"
       ? `工作区会话 ${action} 请求等待回执超时（执行状态未知）：目标会话可能已在后台创建或收到消息。请先调用 workspace_sessions(action="list" 或 "search") 核对实际状态，切勿直接重试以免重复派发。`
       : `工作区会话 ${action} 请求超时（执行状态未知）：运行时未在规定时间内返回，请核对当前状态后再决定是否重试。`;
     const timer = setTimeout(
@@ -501,6 +503,59 @@ function formatSessionDispatch(action: "create" | "send", data: unknown): string
     `- path: \`${path}\``,
     `- 状态：${queued ? "已加入目标会话待发队列" : "目标会话已在后台开始处理"}`,
   ].join("\n");
+}
+
+function formatStillRunning(value: unknown): string {
+  if (!isRecord(value)) return "";
+  const kinds: Array<[string, unknown]> = [["后台监控", value.monitors], ["后台终端", value.terminals], ["子 Agent", value.subagents]];
+  const parts = kinds.flatMap(([label, raw]) => {
+    const items = Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
+    if (!items.length) return [];
+    const names = items.slice(0, 5).map((item) => `「${item.replace(/\s+/g, " ").trim().slice(0, 80)}」`).join("、");
+    return [`${label} ${items.length} 个（${names}${items.length > 5 ? " 等" : ""}）`];
+  });
+  return parts.length
+    ? `- 仍在后台运行：${parts.join("；")}。停止会话不会结束它们，有结果时可能让该会话自动继续。`
+    : "";
+}
+
+/** Says stopped only when the runtime confirmed it, and never hides an undelivered message. */
+function formatSessionStop(data: unknown): { text: string; isError: boolean } {
+  if (!isRecord(data) || !isRecord(data.session)) return { text: "停止会话未收到运行时应答，执行状态未知。", isError: true };
+  const { session } = data;
+  const title = typeof session.title === "string" ? session.title : "未命名会话";
+  const path = typeof session.path === "string" ? session.path : "";
+  const link = path ? workspaceSessionMarkdownLink(title, path) : title;
+  const reason = typeof data.reason === "string" && data.reason ? `：${data.reason}` : "";
+  const settled = data.status === "stopped" || data.status === "not_running";
+  const heading = data.status === "stopped"
+    ? `已停止 ${link}。`
+    : data.status === "not_running"
+      ? `${link} 本来就没有在运行，无需停止。`
+      : data.status === "stopping"
+        ? `尚未确认 ${link} 已停止${reason}。它可能稍后停下，请稍后用 list 或 read 核对，不要向用户说已停止。`
+        : `未能停止 ${link}${reason}。`;
+  const returned = typeof data.returnedMessages === "number" ? data.returnedMessages : 0;
+  const message = isRecord(data.message) ? data.message : undefined;
+  const messageReason = typeof message?.reason === "string" && message.reason ? `：${message.reason}` : "";
+  const messageLine = !message
+    ? ""
+    : message.status === "sent"
+      ? "- 新消息：已作为新一轮发送，会话已开始处理。原有的一次性监控不跟踪新一轮，需要跟踪请重新监控。"
+      : message.status === "queued"
+        ? "- 新消息：该会话在停止后又开始了新的一轮，消息已排队，会在那一轮结束后处理。"
+        : `- 新消息：未发送${messageReason}。`;
+  return {
+    text: [
+      heading,
+      `- id: \`${typeof session.id === "string" ? session.id : ""}\``,
+      `- path: \`${path}\``,
+      returned > 0 ? `- 原有 ${returned} 条排队消息已撤下，不会自动执行（与手动停止一致，退回该会话的输入框）。` : "",
+      formatStillRunning(data.stillRunning),
+      messageLine,
+    ].filter(Boolean).join("\n"),
+    isError: !settled || message?.status === "not_sent",
+  };
 }
 
 function formatSessionArchiveChange(
@@ -707,7 +762,7 @@ export default function workspaceChiefExtension(
   pi.registerTool({
     name: WORKSPACE_SESSIONS_TOOL_NAME,
     label: "工作区会话调度",
-    description: "Workspace Chief tool for coordinating worker sessions in the current workspace: list sessions, search session histories, read compacted session transcripts, create a visible worker session with a kickoff prompt, send a follow-up message to an existing worker session, archive idle worker sessions out of the active sidebar list (preserving history), or restore archived worker sessions back into the active list. Only dispatch create/send/archive/restore when requested or approved by the user.",
+    description: "Workspace Chief tool for coordinating worker sessions in the current workspace: list sessions, search session histories, read compacted session transcripts, create a visible worker session with a kickoff prompt, send a follow-up message to an existing worker session, stop a running worker session (optionally redirecting it with a new message), archive idle worker sessions out of the active sidebar list (preserving history), or restore archived worker sessions back into the active list. When the user wants a session stopped or redirected, use action=stop, never a queued send. Only use create/send/stop/archive/restore when requested or approved by the user; stop a session only when the user asks, or has changed their mind and no longer needs its task.",
     parameters: WorkspaceSessionsParams,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (!isChiefSession(ctx)) {
@@ -717,7 +772,7 @@ export default function workspaceChiefExtension(
       if (input.action === "search" && !input.query?.trim()) {
         return textResult("search 需要提供非空的 query 关键词。", { action: "search", error: "missing_query" }, true);
       }
-      if ((input.action === "read" || input.action === "send") && !input.sessionPath?.trim() && !input.sessionId?.trim()) {
+      if ((input.action === "read" || input.action === "send" || input.action === "stop") && !input.sessionPath?.trim() && !input.sessionId?.trim()) {
         return textResult(`${input.action} 需要提供 sessionPath 或 sessionId。`, { action: input.action, error: "missing_target" }, true);
       }
       if (input.action === "archive" || input.action === "restore") {
@@ -759,6 +814,10 @@ export default function workspaceChiefExtension(
         }
         if (input.action === "create") {
           return textResult(formatSessionDispatch("create", data), { action: "create", ...(isRecord(data) ? data : {}) });
+        }
+        if (input.action === "stop") {
+          const formatted = formatSessionStop(data);
+          return textResult(formatted.text, { action: "stop", ...(isRecord(data) ? data : {}) }, formatted.isError);
         }
         if (input.action === "archive" || input.action === "restore") {
           const formatted = formatSessionArchiveChange(input.action, data);

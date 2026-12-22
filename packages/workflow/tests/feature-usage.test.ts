@@ -38,6 +38,8 @@ test("tool calls map to features by operation, not by argument content", () => {
     ["coilcoil", { area: "mcp", op: "list" }, []],
     ["coilcoil", { area: "guide", op: "toString" }, []],
     ["workspace_sessions", { action: "create", prompt: "go" }, ["chat.new", "chat.send"]],
+    ["workspace_sessions", { action: "stop" }, ["chat.stop"]],
+    ["workspace_sessions", { action: "stop", message: "undo" }, ["chat.stop", "chat.send"]],
     ["workspace_sessions", { action: "list" }, []],
     ["bash", { command: "ls" }, []],
     ["toString", {}, []],

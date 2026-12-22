@@ -37,7 +37,7 @@ export const FEATURE_GROUPS = {
     "chat.new": both("新建对话", "发出首条消息，建成对话"),
     "chat.send": both("发送消息", "发出一条"),
     "chat.queue": user("排队与插话", "把排队消息插入或撤回"),
-    "chat.stop": user("停止回复", "点停止"),
+    "chat.stop": both("停止回复", "停止一次"),
     "chat.rewind": user("从旧消息重来", "确认重新发送"),
     "chat.rewind-code": user("同时回退代码", "重来时选回退代码"),
     "chat.image": user("附带图片", "发出一条带图消息"),
