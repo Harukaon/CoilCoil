@@ -27,6 +27,9 @@ import {
   replaceTextRange,
 } from "./promptDocument";
 import type { PromptEditorHandle } from "./PromptEditor";
+import { loadDraft, saveDraft } from "./draftStorage";
+
+const DRAFT_SAVE_DELAY_MS = 300;
 
 export interface CachedComposerDraft {
   document: PromptDocument;
@@ -96,7 +99,7 @@ export function useComposerController({
   onEmptyEnter?: () => boolean;
   onError: (message?: string) => void;
 }): ComposerController {
-  const [document, setDocumentState] = useState<PromptDocument>(emptyPromptDocument);
+  const [document, setDocumentState] = useState<PromptDocument>(() => loadDraft(window.localStorage, sessionKey) ?? emptyPromptDocument());
   const [images, setImages] = useState<PromptImage[]>([]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelChanging, setModelChanging] = useState(false);
@@ -118,6 +121,7 @@ export function useComposerController({
   const elementOrdinalsRef = useRef(new Map<string, number>());
 
   const cacheCurrent = useCallback((key: string): void => {
+    saveDraft(window.localStorage, key, documentRef.current);
     cacheRef.current.set(key, {
       document: clonePromptDocument(documentRef.current),
       images: imagesRef.current.map((image) => ({ ...image })),
@@ -130,9 +134,20 @@ export function useComposerController({
     cacheCurrent(previousKey);
     activeSessionKeyRef.current = sessionKey;
     const cached = cacheRef.current.get(sessionKey);
-    setDocumentState(clonePromptDocument(cached?.document ?? emptyPromptDocument()));
+    setDocumentState(clonePromptDocument(cached?.document ?? loadDraft(window.localStorage, sessionKey) ?? emptyPromptDocument()));
     setImages(cached?.images?.map((image) => ({ ...image })) ?? []);
   }, [cacheCurrent, sessionKey]);
+
+  // 停笔片刻就存；关窗口时把还没到点的那次也存上。
+  useEffect(() => {
+    const save = (): void => saveDraft(window.localStorage, activeSessionKeyRef.current, documentRef.current);
+    const timer = setTimeout(save, DRAFT_SAVE_DELAY_MS);
+    window.addEventListener("pagehide", save);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pagehide", save);
+    };
+  }, [document]);
 
   const setDocument = useCallback((next: PromptDocument): void => {
     setDocumentState(clonePromptDocument(next));
@@ -143,6 +158,7 @@ export function useComposerController({
     imagesRef.current = [];
     setDocumentState(documentRef.current);
     cacheRef.current.delete(activeSessionKeyRef.current);
+    saveDraft(window.localStorage, activeSessionKeyRef.current, documentRef.current);
     elementOrdinalsRef.current.delete(activeSessionKeyRef.current);
     setImages([]);
   }, []);
@@ -150,6 +166,7 @@ export function useComposerController({
   const restoreSubmission = useCallback((key: string, document: PromptDocument, images: PromptImage[]): void => {
     const restored = recoverComposerSubmission(cacheRef.current, activeSessionKeyRef.current,
       { document: documentRef.current, images: imagesRef.current }, key, { document, images });
+    saveDraft(window.localStorage, key, restored?.document ?? cacheRef.current.get(key)?.document ?? emptyPromptDocument());
     if (!restored) return;
     documentRef.current = restored.document;
     imagesRef.current = restored.images;
