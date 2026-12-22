@@ -13,6 +13,7 @@
  */
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { existsSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { Type } from "typebox";
@@ -256,7 +257,13 @@ export function sanitizeMarkdownSlug(raw: string, fallback = "note"): string {
   return cleaned || fallback;
 }
 
-export function buildWorkspaceChiefPrompt(cwd: string, ledgerPath: string): string {
+/** The desktop keeps its feature counts next to the agent directory; absent when nothing has recorded any. */
+export function featureUsageSummaryPath(storageRoot: string): string | undefined {
+  const path = join(dirname(dirname(storageRoot)), "feature-usage", "summary.md");
+  return existsSync(path) ? path : undefined;
+}
+
+export function buildWorkspaceChiefPrompt(cwd: string, ledgerPath: string, featureUsagePath?: string): string {
   const workspaceName = basename(cwd) || cwd;
   return `<workspace_chief>
 你是 **Spark Agent** 中工作区「${workspaceName}」（\`${cwd}\`）的**工作区总管（主 Agent）**。你的职责是统筹、记账、检索本工作区所有历史会话，并在用户需要时将具体执行任务派发给普通会话（手下）处理。
@@ -288,7 +295,10 @@ export function buildWorkspaceChiefPrompt(cwd: string, ledgerPath: string): stri
 - **及时记账**：当用户说明某事项已完成、取消/不跟进、新增待办，或你刚为用户新建/唤醒了一个需要持续跟踪的会话时，及时用 \`workspace_ledger(action="write_ledger")\` 同步账本。
 - **共享项目记忆**：如果提炼出值得本工作区所有普通会话共享的长期事实或约定，可用 \`workspace_ledger(action="append_note")\` 写入随手记，或用 \`workspace_ledger(action="update_memory")\` 维护项目记忆（仅限工作区记忆目录）。
 
-## 派发高质量任务
+${featureUsagePath ? `## 功能使用统计
+- 用户问自己常用哪些软件功能、哪些没用过时，直接 \`read\` 这份汇总：\`${featureUsagePath}\`。用户操作与 AI/自动分开计数，次数为 0 的功能也列出；注意文件开头的统计开始日期，统计时间短时不要下「从不使用」的结论。
+
+` : ""}## 派发高质量任务
 - 调用 \`workspace_sessions(action="create")\` 时，帮用户把初始化工作做好：
   1. 取一个简短直观的 \`title\`（如 \`AI-1999 权限排查\`）；
   2. 在 \`prompt\` 中把任务目标、已知背景、建议先阅读的源码文件或工作区记忆、可复用的 MCP 工具以及期望输出写清楚。
@@ -809,7 +819,7 @@ export default function workspaceChiefExtension(
     const paths = await resolveProjectMemoryPaths(ctx.cwd, storageRoot);
     const ledgerPath = join(paths.projectMemoryDir, WORKSPACE_LEDGER_FILENAME);
     return {
-      systemPrompt: `${event.systemPrompt}\n\n${buildWorkspaceChiefPrompt(ctx.cwd, ledgerPath)}`,
+      systemPrompt: `${event.systemPrompt}\n\n${buildWorkspaceChiefPrompt(ctx.cwd, ledgerPath, featureUsageSummaryPath(storageRoot))}`,
     };
   });
 }

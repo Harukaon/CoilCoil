@@ -1093,3 +1093,10 @@ test("regression: historical read slice does not consume completion notice, tail
   assert.equal(waitAfterTailRead.details.events, undefined);
   assert.match(String(waitAfterTailRead.details.instruction), /previously consumed/);
 });
+
+test("the chief is told where the feature counts are only when there are any", () => {
+  const without = buildWorkspaceChiefPrompt("/workspace/demo", "/memory/LEDGER.md");
+  const summary = "/data/feature-usage/summary.md";
+  assert.doesNotMatch(without, /feature-usage|undefined/);
+  assert.ok(buildWorkspaceChiefPrompt("/workspace/demo", "/memory/LEDGER.md", summary).includes(`\`${summary}\``));
+});
