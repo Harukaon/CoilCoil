@@ -76,7 +76,7 @@ test("parseMarkdownSessionHref parses coilcoil-session links with paths, Unicode
   assert.equal(parseMarkdownSessionHref("javascript:alert(1)"), undefined);
 });
 
-test("WorkspaceSidebar keeps .project-toggle separate from workspace chief trigger and highlights active chief", async (t) => {
+test("WorkspaceSidebar lists the chief as a fixed first row and leaves the project row to the project", async (t) => {
   const styles = registerHooks({
     load(url, context, next) {
       return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context);
@@ -96,7 +96,7 @@ test("WorkspaceSidebar keeps .project-toggle separate from workspace chief trigg
 
   const chief = makeSession({ id: "chief", path: "/sessions/chief.jsonl", role: "chief", title: "feedmob · 总管" });
   const noop = () => {};
-  const markup = renderToStaticMarkup(createElement(WorkspaceSidebar, {
+  const render = (overrides: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(WorkspaceSidebar, {
     projects: [PROJECT],
     activeProject: PROJECT,
     activeSessionId: chief.id,
@@ -129,17 +129,47 @@ test("WorkspaceSidebar keeps .project-toggle separate from workspace chief trigg
     onOpenSettings: noop,
     onRemoveProject: noop,
     onError: noop,
+    ...overrides,
   }));
+  const rowTitles = (markup: string) => {
+    // The recent section lists the same conversations again, after the tree.
+    const tree = markup.slice(markup.indexOf('class="project-tree')).split('class="recent-sessions-section"')[0];
+    return [...tree.matchAll(/class="conversation-title-text">([^<]*)</g)].map((match) => match[1]);
+  };
+  const chiefRow = (markup: string) => /<button class="conversation-row chief-conversation-row.*?<\/button>/.exec(markup)?.[0] ?? "";
 
-  assert.match(markup, /class="project-row chief-active/);
-  assert.match(markup, /class="project-toggle"[^>]*aria-expanded="true"/);
-  assert.match(markup, /class="project-chief-trigger active"/);
-  assert.match(markup, /<span class="project-name">feedmob<\/span>/);
-  assert.match(markup, /<span class="project-chief-pill">总管<\/span>/);
+  const markup = render();
+  // The project row is one expand/collapse button, with no trace of the chief.
+  assert.match(markup, /class="project-toggle"[^>]*aria-expanded="true"[^>]*>.*?<span class="project-name">feedmob<\/span>.*?<\/button>/);
+  assert.doesNotMatch(markup, /chief-active|project-chief/);
+  assert.deepEqual(rowTitles(markup), ["总管"]);
+  assert.match(chiefRow(markup), /chief-conversation-row active"/);
+  assert.match(chiefRow(markup), /aria-current="page"/);
   // Chief session must not be rendered as a worker row or mislabeled as pinned.
   assert.doesNotMatch(markup, /feedmob · 总管/);
+  assert.doesNotMatch(markup, /title="归档"/);
   assert.match(markup, /暂无对话/);
   assert.doesNotMatch(markup, /对话都在上面的置顶区/);
+
+  // Never opened: the row is still there, just not selected.
+  const fresh = render({ activeSessionId: undefined, activeSessionPath: undefined, activeSessionRole: undefined, sessionsByProject: {} });
+  assert.deepEqual(rowTitles(fresh), ["总管"]);
+  assert.doesNotMatch(chiefRow(fresh), /active"|aria-current/);
+
+  // First regardless of recency, and outside the four-row quota.
+  const workers = [1, 2, 3, 4, 5].map((n) => makeSession({
+    id: `w${n}`, path: `/sessions/w${n}.jsonl`, title: `任务${n}`, updatedAt: "2026-12-18T00:00:00.000Z",
+  }));
+  const busy = render({
+    activeSessionId: "w1", activeSessionPath: "/sessions/w1.jsonl", activeSessionRole: undefined,
+    sessionsByProject: { [PROJECT.path]: [...workers, chief] },
+    sessionActivity: { [chief.path]: { running: false, unread: true } },
+  });
+  assert.deepEqual(rowTitles(busy), ["总管", "任务1", "任务2", "任务3", "任务4"]);
+  assert.match(busy, /aria-label="再显示 1 个对话"/);
+  assert.doesNotMatch(chiefRow(busy), /active"|aria-current/);
+  assert.match(chiefRow(busy), /conversation-unread/);
+  assert.match(busy, /aria-label="1 个对话有新回复"/);
 });
 
 test("SessionNoticeCard parses workspace-session-notification and renders clickable jump link and preview", () => {
