@@ -5,7 +5,7 @@ import { toastError } from "../../ui/toast";
 const REFRESH_INTERVAL_MS = 2_000;
 
 const PERMISSIONS: Array<{ id: ComputerUsePermission; name: string; purpose: string }> = [
-  { id: "accessibility", name: "辅助功能", purpose: "用于识别界面内容、点击和输入。" },
+  { id: "accessibility", name: "辅助功能", purpose: "用于识别界面内容、点击和输入。新版 macOS 中名为「设备控制和数据访问」。已开启但仍显示未授权时，请在列表中移除 Spark Agent 后重新添加。" },
   { id: "screen-recording", name: "屏幕录制", purpose: "用于查看软件窗口的画面。开启后可能需要重启 Spark Agent。" },
 ];
 
