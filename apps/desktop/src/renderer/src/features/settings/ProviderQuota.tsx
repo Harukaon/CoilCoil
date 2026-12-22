@@ -4,6 +4,9 @@ import type { ModelProviderQuotaResult, SubscriptionProvider } from "@coilcoil/r
 import { quotaPercent, quotaPlanLabel, quotaResetLabel } from "./providerQuotaPresentation";
 import "./providerQuota.css";
 
+/** 每个服务商上次查到的额度。重新打开设置时先显示它，同时在后台刷新。 */
+const lastQuotas = new Map<string, ModelProviderQuotaResult>();
+
 export function ProviderQuota({ provider, subscriptionProvider, loggedIn, runtimeId }: {
   provider: string;
   subscriptionProvider?: SubscriptionProvider;
@@ -24,9 +27,14 @@ export function ProviderQuota({ provider, subscriptionProvider, loggedIn, runtim
       const result = await window.coilcoil.request<ModelProviderQuotaResult>({ type: "get_model_provider_quota", provider, refresh }, runtimeId);
       if (sequence.current !== current) return;
       setNow(Date.now());
-      if (result.status === "ok") setQuota(result);
-      else {
-        if (result.status === "not_logged_in" || result.status === "unsupported") setQuota(undefined);
+      if (result.status === "ok") {
+        lastQuotas.set(provider, result);
+        setQuota(result);
+      } else {
+        if (result.status === "not_logged_in" || result.status === "unsupported") {
+          lastQuotas.delete(provider);
+          setQuota(undefined);
+        }
         setError(result.message ?? "暂时无法查询额度，请稍后刷新。");
       }
     } catch {
@@ -37,12 +45,14 @@ export function ProviderQuota({ provider, subscriptionProvider, loggedIn, runtim
   }, [provider, runtimeId]);
 
   useEffect(() => {
-    setQuota(undefined);
+    if (!loggedIn) lastQuotas.delete(provider);
+    setQuota(lastQuotas.get(provider));
+    setNow(Date.now());
     setError(undefined);
     setLoading(false);
     if (supported && loggedIn) void load();
     return () => { ++sequence.current; };
-  }, [load, supported, loggedIn]);
+  }, [load, provider, supported, loggedIn]);
 
   useEffect(() => {
     if (!loggedIn || !quota) return;
