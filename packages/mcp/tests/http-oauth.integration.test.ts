@@ -23,6 +23,8 @@ import { McpManager } from "../src/manager.ts";
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = resolve(here, "../../../scripts/fixtures/mcp-oauth-smoke-server.mjs");
 
+const CLIENT = resolve(here, "fixtures/shared-login-client.ts");
+
 interface FixtureReady {
   mcpServerUrl: string;
   authServerUrl: string;
@@ -239,6 +241,42 @@ test("一次性轮换令牌过期时，并发工具调用只续期一次且无�
   const status = await (await fetch(`${base}/status`)).json() as { refreshAttempts: number };
   assert.equal(status.refreshAttempts, 1, "服务端只应收到一次刷新请求");
   assert.equal((await first.connect("rotating")).status, "connected", "不能误报需要重新认证");
+});
+
+test("多个会话、多个进程共用一份登录，过期时合起来也只续期一次", { timeout: 90_000 }, async (t) => {
+  const fixture = await startFixture({ MCP_FIXTURE_ROTATING_REFRESH: "1" });
+  t.after(() => fixture.stop());
+  const file = defaultCredentialFile(join(mkdtempSync(join(tmpdir(), "coilcoil-mcp-processes-")), "agent"));
+  const login = new McpManager({
+    loadServers: () => [httpServer("rotating", fixture.ready.mcpServerUrl)],
+    store: new McpCredentialStore(file),
+    callback: new McpAuthCallbackServer([0]),
+    openAuthorization: () => undefined,
+  });
+  t.after(() => login.close());
+  const started = await login.startAuth("rotating");
+  await login.completeAuth("rotating", await approveInBrowser(started.authorizationUrl as string));
+
+  const children = Array.from({ length: 3 }, () => fork(CLIENT, [file, fixture.ready.mcpServerUrl, "3"], {
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+    execArgv: ["--import", "tsx"],
+  }));
+  t.after(() => { for (const child of children) child.kill(); });
+  const reply = (child: ChildProcess) => new Promise<unknown>((resolvePromise, rejectPromise) => {
+    child.once("message", resolvePromise);
+    child.once("exit", (code) => rejectPromise(new Error(`客户端进程提前退出（${code}）`)));
+  });
+  assert.deepEqual(await Promise.all(children.map(reply)), Array(3).fill("connected"));
+
+  const base = new URL(fixture.ready.mcpServerUrl).origin;
+  for (let round = 1; round <= 3; round++) {
+    assert.equal((await fetch(`${base}/expire`, { method: "POST" })).status, 204);
+    const replies = children.map(reply);
+    for (const child of children) child.send("call");
+    assert.deepEqual(await Promise.all(replies), Array(3).fill("ok"));
+    const status = await (await fetch(`${base}/status`)).json() as { refreshAttempts: number };
+    assert.equal(status.refreshAttempts, round, "每过期一次，所有进程合起来只续期一次");
+  }
 });
 
 test("没有先检查过的时候，认证自己去把授权页拿回来", { timeout: 90_000 }, async (t) => {

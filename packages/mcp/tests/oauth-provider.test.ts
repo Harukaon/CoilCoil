@@ -7,6 +7,15 @@ import type { OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { McpCredentialStore, credentialKey, defaultCredentialFile } from "../src/credential-store.ts";
 import { McpOAuthProvider } from "../src/oauth-provider.ts";
 
+/** The refresh takes a file lock first, so its request goes out a few turns later. */
+async function until(ready: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!ready()) {
+    assert.ok(Date.now() < deadline, "等了 5 秒续期请求还没发出去");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 const SERVER = "https://mcp.example.com/v1";
 
 function provider(): { provider: McpOAuthProvider; store: McpCredentialStore; opened: URL[] } {
@@ -143,6 +152,7 @@ test("并发续期只请求一次，旧请求不能清除或覆盖新凭证", as
     second.invalidateCredentials("tokens");
     return fresh;
   });
+  await until(() => calls > 0);
   assert.equal(calls, 1, "同一份旧 refresh token 只能向服务端续期一次");
   release(new Response(JSON.stringify({ access_token: "new-at", refresh_token: "new-rt", token_type: "Bearer" }), {
     status: 200, headers: { "content-type": "application/json" },
@@ -179,15 +189,16 @@ test("服务端不轮换 refresh token 时，下次过期必须重新续期", as
 test("迟到的 invalid_grant 不得抹掉另一请求保存的新令牌", async () => {
   const { provider: auth } = provider();
   auth.saveTokens(tokens);
-  let release!: (response: Response) => void;
+  let release: ((response: Response) => void) | undefined;
   await auth.withAuthContext(async () => {
     auth.tokens();
     const pending = auth.refresh(
       new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt" }),
       () => new Promise<Response>((resolve) => { release = resolve; }),
     );
+    await until(() => release !== undefined);
     auth.saveTokens({ access_token: "new-at", refresh_token: "new-rt", token_type: "Bearer" });
-    release(new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 }));
+    release!(new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 }));
     const response = await pending;
     assert.equal(response.status, 200, "缓存已轮换时，旧请求的失败应转为现有凭证");
     assert.equal((await response.json() as OAuthTokens).refresh_token, "new-rt");
@@ -210,6 +221,105 @@ test("当前刷新令牌确实失效时仍会清除凭证，让用户重新授�
     auth.invalidateCredentials("tokens");
   });
   assert.equal(auth.tokens(), undefined);
+});
+
+/** What the app does: one store object per session, all over the same file. */
+function sessions(count: number, redirectUrl = "http://127.0.0.1:7891/callback"): { file: string; all: McpOAuthProvider[] } {
+  const file = defaultCredentialFile(join(mkdtempSync(join(tmpdir(), "coilcoil-mcp-oauth-")), "agent"));
+  return {
+    file,
+    all: Array.from({ length: count }, () => new McpOAuthProvider({
+      serverUrl: SERVER, store: new McpCredentialStore(file), redirectUrl, openAuthorization: () => undefined,
+    })),
+  };
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+  status, headers: { "content-type": "application/json" },
+});
+const refreshBody = (token: string) => new URLSearchParams({ grant_type: "refresh_token", refresh_token: token });
+
+test("各会话有自己的 store 对象时，同一份凭证也只续期一次", async () => {
+  // 正式应用一直是这样；以前按 store 对象合并请求，等于没有合并。
+  const { all } = sessions(5);
+  all[0].saveTokens(tokens);
+  let calls = 0;
+  const results = await Promise.all(all.map((auth) => auth.withAuthContext(async () => {
+    auth.tokens();
+    auth.noteRejectedAccessToken("at");
+    const response = await auth.refresh(refreshBody("rt"), async () => {
+      calls++;
+      return calls === 1
+        ? json({ access_token: "new-at", refresh_token: "new-rt", token_type: "Bearer" })
+        : json({ error: "invalid_grant" }, 400);
+    });
+    const fresh = await response.json() as OAuthTokens;
+    auth.saveTokens(fresh);
+    return fresh.access_token;
+  })));
+  assert.equal(calls, 1);
+  assert.deepEqual(results, Array(5).fill("new-at"));
+  assert.equal(all[4].tokens()?.refresh_token, "new-rt");
+});
+
+test("过期之后才读到别人刚换的新凭证，不能把新凭证再续一次", async () => {
+  const { all: [auth] } = sessions(1);
+  auth.saveTokens({ access_token: "new-at", refresh_token: "new-rt", token_type: "Bearer" });
+  await auth.withAuthContext(async () => {
+    auth.noteRejectedAccessToken("at");
+    const response = await auth.refresh(refreshBody("new-rt"), async () => assert.fail("不该再找服务端"));
+    assert.equal((await response.json() as OAuthTokens).access_token, "new-at");
+  });
+  // 但新凭证自己也被拒了，就必须真的去续。
+  let calls = 0;
+  await auth.withAuthContext(async () => {
+    auth.noteRejectedAccessToken("new-at");
+    await auth.refresh(refreshBody("new-rt"), async () => {
+      calls++;
+      return json({ access_token: "newer-at", token_type: "Bearer" });
+    });
+  });
+  assert.equal(calls, 1);
+  assert.equal(auth.tokens()?.access_token, "newer-at");
+  assert.equal(auth.tokens()?.refresh_token, "new-rt", "服务端没给新的续期凭证，就留着原来的");
+});
+
+test("续期途中用户登出，迟到的结果不能让登录复活", async () => {
+  const { all: [auth, other] } = sessions(2);
+  auth.saveTokens(tokens);
+  await auth.withAuthContext(async () => {
+    auth.tokens();
+    const response = await auth.refresh(refreshBody("rt"), async () => {
+      other.invalidateCredentials("all");
+      return json({ access_token: "new-at", refresh_token: "new-rt", token_type: "Bearer" });
+    });
+    auth.saveTokens(await response.json() as OAuthTokens);
+  });
+  assert.equal(auth.tokens(), undefined);
+});
+
+test("回调端口不同也用原来的 client 续期；服务暂时故障时保住登录", async () => {
+  const { file, all: [auth] } = sessions(1);
+  new McpCredentialStore(file).update(credentialKey(SERVER), {
+    clientInformation: { client_id: "owner", redirect_uris: ["http://127.0.0.1:7842/callback"] },
+    tokens: tokens as unknown as Record<string, unknown>,
+  });
+  assert.equal(auth.clientInformation()?.client_id, "owner", "续期凭证只认当初领它的 client");
+  for (const outage of [async () => new Response("down", { status: 503 }), async () => { throw new Error("fetch failed"); }]) {
+    await auth.withAuthContext(async () => {
+      auth.tokens();
+      // 放 SDK 继续走下去，它会用旧注册打开一个必然报错的授权页。
+      await assert.rejects(auth.refresh(refreshBody("rt"), outage), { errorCode: "temporarily_unavailable" });
+    });
+  }
+  assert.equal(auth.tokens()?.refresh_token, "rt");
+  await auth.withAuthContext(async () => {
+    auth.tokens();
+    const refused = await auth.refresh(refreshBody("rt"), async () => json({ error: "invalid_grant" }, 400));
+    assert.equal(refused.status, 400);
+    auth.invalidateCredentials("tokens");
+  });
+  assert.equal(auth.clientInformation(), undefined, "真失效之后要按现在的地址重新注册");
 });
 
 test("回调端口变了之后，旧的注册信息要作废重来", () => {

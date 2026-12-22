@@ -16,14 +16,16 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import type {
-  OAuthClientInformationFull,
-  OAuthClientInformationMixed,
-  OAuthClientMetadata,
-  OAuthTokens,
+import { parseErrorResponse, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import { ServerError, TemporarilyUnavailableError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import {
+  OAuthTokensSchema,
+  type OAuthClientInformationFull,
+  type OAuthClientInformationMixed,
+  type OAuthClientMetadata,
+  type OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { credentialKey, type McpCredentialStore } from "./credential-store.js";
+import { credentialKey, McpRefreshLockBusyError, type McpCredentialRecord, type McpCredentialStore } from "./credential-store.js";
 import type { McpDiagnosticLogger } from "./diagnostic.js";
 
 export interface McpOAuthOptions {
@@ -52,17 +54,20 @@ const DEFAULT_CLIENT_URI = "https://github.com/Harukaon/CoilCoil";
 interface RefreshContext {
   /** The token this SDK auth attempt read, not whatever is currently on disk. */
   attemptedRefreshToken?: string;
+  /** The access token the server turned down, which is what started the attempt. */
+  rejectedAccessToken?: string;
 }
 
-interface RefreshRequest {
-  token: string;
-  response: Promise<Response>;
-}
-
-// A connection can be replaced while another request is still completing. All
-// providers backed by the same store must join the same refresh for this URL.
 const refreshContexts = new AsyncLocalStorage<RefreshContext>();
-const refreshRequests = new WeakMap<McpCredentialStore, Map<string, RefreshRequest>>();
+
+/**
+ * Refreshes in flight in this process, by credential file, server and token.
+ *
+ * Keyed by the file rather than by the store object: every session builds its
+ * own store over the same file, so an object key joined nothing in the real app
+ * and several sessions each spent the same one-use token.
+ */
+const refreshRequests = new Map<string, Promise<Response>>();
 
 function cachedTokenResponse(tokens: OAuthTokens): Response {
   return new Response(JSON.stringify(tokens), {
@@ -121,13 +126,23 @@ export class McpOAuthProvider implements OAuthClientProvider {
    *
    * 对不上就当作没注册过，让 SDK 重新做一次动态注册，把当前地址注册进去。服务器
    * 没回 redirect_uris 的情况不判断：那是它没告诉我们，不是对不上。
+   *
+   * 手里还有续期凭证时例外：续期用不到回调地址，而凭证只认当初领它的那个 client。
+   * 正式版占着 7842、开发版退到 7843 时，换个新 client 去续期会被判凭证无效，好好的
+   * 登录就没了。凭证真失效会先被清掉，SDK 再问一次时自然走到重新注册。
    */
   clientInformation(): OAuthClientInformationMixed | undefined {
     const stored = this.options.store.get(this.key)?.clientInformation as OAuthClientInformationMixed | undefined;
     if (!stored) return undefined;
-    const registered = (stored as { redirect_uris?: unknown }).redirect_uris;
-    if (!Array.isArray(registered) || registered.length === 0) return stored;
-    return registered.includes(this.options.redirectUrl) ? stored : undefined;
+    return this.registeredHere() || this.storedTokens()?.refresh_token ? stored : undefined;
+  }
+
+  /** Whether the stored registration covers the callback address in use now. */
+  private registeredHere(): boolean {
+    const stored = this.options.store.get(this.key)?.clientInformation;
+    const registered = (stored as { redirect_uris?: unknown } | undefined)?.redirect_uris;
+    if (!Array.isArray(registered) || registered.length === 0) return true;
+    return registered.includes(this.options.redirectUrl);
   }
 
   saveClientInformation(clientInformation: OAuthClientInformationMixed): void {
@@ -138,62 +153,127 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   tokens(): OAuthTokens | undefined {
-    const tokens = this.options.store.get(this.key)?.tokens as OAuthTokens | undefined;
+    const tokens = this.storedTokens();
     const context = refreshContexts.getStore();
     if (context && tokens?.refresh_token) context.attemptedRefreshToken = tokens.refresh_token;
     return tokens;
   }
 
   /** Keep the SDK's token read and its eventual save/invalidation in one request context. */
-  withAuthContext<T>(work: () => Promise<T>): Promise<T> {
-    return refreshContexts.run({}, work);
+  withAuthContext<T>(work: () => Promise<T>, rejectedAccessToken?: string): Promise<T> {
+    return refreshContexts.run({ rejectedAccessToken }, work);
+  }
+
+  /** Remember which access token a request was refused with; see `refresh`. */
+  noteRejectedAccessToken(token: string | undefined): void {
+    const context = refreshContexts.getStore();
+    if (context && token) context.rejectedAccessToken = token;
+  }
+
+  private storedTokens(): OAuthTokens | undefined {
+    return this.options.store.get(this.key)?.tokens as OAuthTokens | undefined;
   }
 
   /**
    * A rotating refresh token may only be presented to the server once. The SDK
    * invokes auth() independently for each 401, so its transport has no lock.
-   * Keep the successful response until the stored token changes: a second SDK
-   * attempt can reach this hook after the HTTP response but before saveTokens.
+   *
+   * One refresh runs at a time per login, across sessions and processes, and its
+   * result is on disk before the next one looks. The next one then compares what
+   * it finds with the access token it was refused with: if that has already been
+   * replaced there is nothing to refresh, even when the SDK read the new refresh
+   * token in the meantime and is asking to spend that one.
    */
   async refresh(body: URLSearchParams, fetchRefresh: () => Promise<Response>): Promise<Response> {
     const attempted = body.get("refresh_token");
     if (!attempted) return fetchRefresh();
-    const current = this.options.store.get(this.key)?.tokens as OAuthTokens | undefined;
-    if (current?.refresh_token && current.refresh_token !== attempted && current.access_token) {
+    const rejected = refreshContexts.getStore()?.rejectedAccessToken;
+    const id = JSON.stringify([this.options.store.file, this.key, attempted, rejected]);
+    let request = refreshRequests.get(id);
+    if (request) {
       this.options.diagnostic?.("info", "oauth_refresh_reused");
-      return cachedTokenResponse(current);
-    }
-
-    let requests = refreshRequests.get(this.options.store);
-    if (!requests) {
-      requests = new Map();
-      refreshRequests.set(this.options.store, requests);
-    }
-    let request = requests.get(this.key);
-    if (!request || request.token !== attempted) {
-      const response = fetchRefresh().then((received) => {
-        // Another provider (or process) may have rotated the file while this
-        // particular HTTP request was in flight. Its invalid_grant is stale.
-        if (!received.ok) {
-          const latest = this.options.store.get(this.key)?.tokens as OAuthTokens | undefined;
-          if (latest?.refresh_token && latest.refresh_token !== attempted && latest.access_token) {
-            return cachedTokenResponse(latest);
-          }
-        }
-        return received;
-      });
-      request = { token: attempted, response };
-      requests.set(this.key, request);
-      const created = request;
-      void response.then((received) => {
-        if (!received.ok && requests.get(this.key) === created) requests.delete(this.key);
-      }, () => {
-        if (requests.get(this.key) === created) requests.delete(this.key);
-      });
     } else {
-      this.options.diagnostic?.("info", "oauth_refresh_reused");
+      request = this.refreshOnce(attempted, rejected, fetchRefresh);
+      refreshRequests.set(id, request);
+      const settled = (): void => { refreshRequests.delete(id); };
+      request.then(settled, settled);
     }
-    return (await request.response).clone();
+    return (await request).clone();
+  }
+
+  private async refreshOnce(
+    attempted: string,
+    rejected: string | undefined,
+    fetchRefresh: () => Promise<Response>,
+  ): Promise<Response> {
+    const replacement = (): OAuthTokens | undefined => {
+      const current = this.storedTokens();
+      if (!current?.access_token) return undefined;
+      const replaced = (current.refresh_token && current.refresh_token !== attempted)
+        || (rejected && current.access_token !== rejected);
+      // Without a rejected token to compare, a different refresh token is the only
+      // sign; with one, still holding it means the login on disk is just as dead.
+      return replaced && current.access_token !== rejected ? current : undefined;
+    };
+    try {
+      return await this.options.store.withRefreshLock(this.key, async () => {
+        const already = replacement();
+        if (already) {
+          this.options.diagnostic?.("info", "oauth_refresh_reused");
+          return cachedTokenResponse(already);
+        }
+        if (!this.storedTokens()) {
+          // Signed out, or found dead by whoever held the lock before.
+          return new Response(JSON.stringify({ error: "invalid_grant" }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        const response = await fetchRefresh();
+        if (response.ok) {
+          await this.persistRefreshed(attempted, response.clone());
+          return response;
+        }
+        // A login finished in the browser meanwhile, or an older version that
+        // does not take the lock refreshed: this failure is about a spent token.
+        const latest = replacement();
+        if (latest) return cachedTokenResponse(latest);
+        if (!this.registeredHere() && await parseErrorResponse(response.clone()) instanceof ServerError) {
+          throw this.refreshUnavailable(`HTTP ${response.status}`, response.status);
+        }
+        return response;
+      });
+    } catch (error) {
+      if (error instanceof McpRefreshLockBusyError) throw new TemporarilyUnavailableError(error.message);
+      if (error instanceof TemporarilyUnavailableError || this.registeredHere()) throw error;
+      throw this.refreshUnavailable(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
+   * The SDK answers an outage of the token endpoint by opening a login page. With
+   * a registration made for another callback port that page cannot work, so stop
+   * there and keep the login. The status lets 认证 replace it, as for any server
+   * that answered with an error.
+   */
+  private refreshUnavailable(reason: string, status?: number): Error {
+    return Object.assign(new TemporarilyUnavailableError(`登录续期暂时没有成功，登录信息仍然保留：${reason}`), { code: status });
+  }
+
+  /**
+   * Save before the lock is released; the SDK's own save comes too late for the
+   * next process in line. Skipped if the user signed out or in again meanwhile.
+   */
+  private async persistRefreshed(attempted: string, response: Response): Promise<void> {
+    const parsed = OAuthTokensSchema.safeParse(await response.json().catch(() => undefined));
+    if (!parsed.success) return;
+    const tokens: OAuthTokens = { refresh_token: attempted, ...parsed.data };
+    const saved = this.options.store.updateIf(
+      this.key,
+      (current) => (current?.tokens as OAuthTokens | undefined)?.refresh_token === attempted,
+      { url: this.options.serverUrl, tokens: tokens as unknown as Record<string, unknown>, codeVerifier: undefined, state: undefined },
+    );
+    if (saved) this.options.diagnostic?.("info", "oauth_tokens_saved", this.tokenSummary(tokens));
   }
 
   private tokenSummary(tokens: OAuthTokens): Record<string, unknown> {
@@ -216,21 +296,22 @@ export class McpOAuthProvider implements OAuthClientProvider {
    */
   saveTokens(tokens: OAuthTokens): void {
     const attempted = refreshContexts.getStore()?.attemptedRefreshToken;
-    const current = this.options.store.get(this.key)?.tokens as OAuthTokens | undefined;
-    if (attempted && current?.refresh_token !== attempted) {
+    // Already written by the refresh that fetched it.
+    if (attempted && this.storedTokens()?.access_token === tokens.access_token) return;
+    const saved = this.options.store.updateIf(
+      this.key,
+      (current) => !attempted || (current?.tokens as OAuthTokens | undefined)?.refresh_token === attempted,
+      {
+        url: this.options.serverUrl,
+        tokens: tokens as unknown as Record<string, unknown>,
+        codeVerifier: undefined,
+        state: undefined,
+      },
+    );
+    if (!saved) {
       this.options.diagnostic?.("info", "oauth_stale_token_result_ignored");
       return;
     }
-    this.options.store.update(this.key, {
-      url: this.options.serverUrl,
-      tokens: tokens as unknown as Record<string, unknown>,
-      codeVerifier: undefined,
-      state: undefined,
-    });
-    // Do not keep serving this response on a later expiry when the server
-    // reuses the same refresh token (or omitted a new one).
-    const request = refreshRequests.get(this.options.store)?.get(this.key);
-    if (request?.token === attempted) refreshRequests.get(this.options.store)?.delete(this.key);
     this.options.diagnostic?.("info", "oauth_tokens_saved", this.tokenSummary(tokens));
   }
 
@@ -268,22 +349,20 @@ export class McpOAuthProvider implements OAuthClientProvider {
    */
   invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): void {
     const attempted = refreshContexts.getStore()?.attemptedRefreshToken;
-    const current = this.options.store.get(this.key)?.tokens as OAuthTokens | undefined;
-    if ((scope === "tokens" || scope === "all") && attempted && current?.refresh_token !== attempted) {
-      this.options.diagnostic?.("info", "oauth_stale_invalidation_ignored", { scope });
-      return;
-    }
-    this.options.diagnostic?.("warn", "oauth_credentials_invalidated", { scope });
-    if (scope === "all") {
-      this.options.store.clear(this.key);
-      return;
-    }
     if (scope === "discovery") return;
-    const patch = {
-      client: { clientInformation: undefined },
-      tokens: { tokens: undefined },
-      verifier: { codeVerifier: undefined, state: undefined },
-    }[scope];
-    this.options.store.update(this.key, patch);
+    // Decided against the file under its lock: another process may have just
+    // replaced the login this verdict was about.
+    const applies = (current: McpCredentialRecord | undefined): boolean =>
+      (scope !== "tokens" && scope !== "all") || !attempted
+      || (current?.tokens as OAuthTokens | undefined)?.refresh_token === attempted;
+    const applied = scope === "all"
+      ? this.options.store.clearIf(this.key, applies)
+      : this.options.store.updateIf(this.key, applies, {
+        client: { clientInformation: undefined },
+        tokens: { tokens: undefined },
+        verifier: { codeVerifier: undefined, state: undefined },
+      }[scope]) !== undefined;
+    if (applied) this.options.diagnostic?.("warn", "oauth_credentials_invalidated", { scope });
+    else this.options.diagnostic?.("info", "oauth_stale_invalidation_ignored", { scope });
   }
 }

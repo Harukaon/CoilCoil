@@ -53,20 +53,22 @@ if (rotatingRefresh) {
   provider.exchangeAuthorizationCode = async (...args) => {
     const tokens = await exchangeCode(...args);
     const refreshToken = randomUUID();
-    refreshTokens.set(refreshToken, tokens.access_token);
+    refreshTokens.set(refreshToken, { access: tokens.access_token, clientId: args[0].client_id });
     return { ...tokens, refresh_token: refreshToken };
   };
-  provider.exchangeRefreshToken = async (_client, oldRefreshToken) => {
+  provider.exchangeRefreshToken = async (client, oldRefreshToken) => {
     refreshAttempts++;
-    const previousAccess = refreshTokens.get(oldRefreshToken);
-    if (!previousAccess) throw new InvalidGrantError("Refresh token already used");
+    const previous = refreshTokens.get(oldRefreshToken);
+    if (!previous) throw new InvalidGrantError("Refresh token already used");
+    // RFC 6749 section 6: a refresh token is bound to the client it was issued to.
+    if (previous.clientId !== client.client_id) throw new InvalidGrantError("Refresh token was issued to another client");
     refreshTokens.delete(oldRefreshToken);
     const accessToken = randomUUID();
     const refreshToken = randomUUID();
     provider.tokens.set(accessToken, {
-      ...provider.tokens.get(previousAccess), token: accessToken, expiresAt: Date.now() + 3600000,
+      ...provider.tokens.get(previous.access), token: accessToken, expiresAt: Date.now() + 3600000,
     });
-    refreshTokens.set(refreshToken, accessToken);
+    refreshTokens.set(refreshToken, { access: accessToken, clientId: client.client_id });
     return { access_token: accessToken, refresh_token: refreshToken, token_type: "bearer", expires_in: 3600 };
   };
 }

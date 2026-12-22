@@ -267,6 +267,10 @@ export class McpConnection {
       const response = requestKind === "token-refresh" && oauth && refreshBody
         ? await oauth.refresh(refreshBody, () => fetch(input, init))
         : await fetch(input, init);
+      // Lets a refresh tell "still expired" from "already replaced by someone else".
+      if (requestKind === "mcp" && (response.status === 401 || response.status === 403)) {
+        oauth?.noteRejectedAccessToken(new Headers(init?.headers).get("authorization")?.replace(/^Bearer /i, ""));
+      }
       // Only a stream that actually opened can die young. A 405 (no standalone
       // stream) or a 401 is not one; counting it delayed the GET of the next
       // connect, which then went out with a token that had expired meanwhile

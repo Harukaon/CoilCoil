@@ -60,7 +60,7 @@ export class StatelessCatalogClient {
             const current = oauth.tokens()?.access_token;
             if (current && current !== token) return;
             const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
-            const result = await oauth.withAuthContext(() => auth(oauth, { serverUrl, resourceMetadataUrl, scope, fetchFn: fetch }));
+            const result = await oauth.withAuthContext(() => auth(oauth, { serverUrl, resourceMetadataUrl, scope, fetchFn: fetch }), token);
             if (result !== "AUTHORIZED") throw new UnauthorizedError();
           },
         } : undefined,
