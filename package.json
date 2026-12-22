@@ -31,6 +31,7 @@
     "build": "npm run build:pi && npm run build --workspace @coilcoil/openai-responses-ws && npm run build --workspace @coilcoil/cli && npm run build --workspace @coilcoil/desktop",
     "dev": "npm run dev --workspace @coilcoil/desktop",
     "cli": "npm run dev --workspace @coilcoil/cli --",
+    "package:local": "node scripts/package-local.mjs",
     "package:desktop": "npm run package --workspace @coilcoil/desktop",
     "smoke": "npm run build && node scripts/runtime-smoke.mjs",
     "smoke:live": "npm run build && node scripts/runtime-smoke.mjs --live",
