@@ -719,11 +719,16 @@ export interface SkillConfigurationSnapshot {
 
 export type SessionRole = "chief";
 
+/** Who started a session, when it was not the user. Display only: unlike the role it grants and restricts nothing. */
+export type SessionOrigin = "chief";
+
 export interface SessionSummary {
   /** Absent for the built-in Coil engine. Native CLI histories keep their own format. */
   engine?: "claude-code";
   /** Present when this session is the workspace's canonical coordinator ("工作区总管"). */
   role?: SessionRole;
+  /** "chief" when the workspace chief created this session; absent for the user's own. */
+  origin?: SessionOrigin;
   id: string;
   path: string;
   cwd: string;

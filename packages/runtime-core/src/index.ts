@@ -13,6 +13,8 @@ export {
   compactSessionText,
   installWorkspaceChiefRpc,
   markChiefSessionManager,
+  markSessionOrigin,
+  sessionOriginOf,
   sessionRoleFromEntries,
   workspaceChiefRpcReplyChannel,
 } from "./runtime-chief-rpc.js";

@@ -1157,7 +1157,7 @@ export class RuntimeServer {
       const decorated = await this.withRuntimeCommand(
         runtimeId,
         async () => {
-          await runtime.createSession(cwd);
+          await runtime.createSession(cwd, undefined, undefined, "chief");
           if (options.title?.trim()) runtime.setActiveSessionTitle(options.title.trim());
           return runtime.snapshot();
         },

@@ -1,9 +1,10 @@
-import type { SessionRole } from "@coilcoil/runtime-protocol";
+import type { SessionOrigin, SessionRole } from "@coilcoil/runtime-protocol";
 import { createReadStream } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve as resolvePath } from "node:path";
-import { SESSION_ROLE_ENTRY_TYPE } from "./runtime-constants.js";
+import { sessionOriginOfEntry } from "./runtime-chief-rpc.js";
+import { SESSION_ORIGIN_ENTRY_TYPE, SESSION_ROLE_ENTRY_TYPE } from "./runtime-constants.js";
 
 /**
  * List a workspace's sessions without reading every session on the machine.
@@ -31,6 +32,7 @@ export interface SessionListEntry {
   cwd: string;
   name?: string;
   role?: SessionRole;
+  origin?: SessionOrigin;
   parentSessionPath?: string;
   created: Date;
   modified: Date;
@@ -169,6 +171,7 @@ export async function readSessionDetail(path: string): Promise<SessionListEntry 
   let header: SessionHeaderLine | undefined;
   let name: string | undefined;
   let role: SessionRole | undefined;
+  let origin: SessionOrigin | undefined;
   let messageCount = 0;
   let firstMessage = "";
   let lastActivityTime: number | undefined;
@@ -184,12 +187,13 @@ export async function readSessionDetail(path: string): Promise<SessionListEntry 
           continue;
         }
         // Large non-message entries (compactions, custom telemetry) cannot carry
-        // session_info or session role unless they mention SESSION_ROLE_ENTRY_TYPE.
+        // session_info, session role or origin unless they mention its entry type.
         if (
           head.startsWith('{"type":"')
           && !head.startsWith('{"type":"message"')
           && !head.startsWith('{"type":"session_info"')
           && !head.includes(SESSION_ROLE_ENTRY_TYPE)
+          && !head.includes(SESSION_ORIGIN_ENTRY_TYPE)
         ) {
           continue;
         }
@@ -210,6 +214,10 @@ export async function readSessionDetail(path: string): Promise<SessionListEntry 
       if (entry.type === "custom" && entry.customType === SESSION_ROLE_ENTRY_TYPE) {
         const data = entry.data as { role?: unknown } | undefined;
         if (data?.role === "chief") role = "chief";
+        continue;
+      }
+      if (entry.type === "custom" && entry.customType === SESSION_ORIGIN_ENTRY_TYPE) {
+        if (typeof header.id === "string") origin = sessionOriginOfEntry(entry, header.id) ?? origin;
         continue;
       }
       if (entry.type !== "message") continue;
@@ -237,6 +245,7 @@ export async function readSessionDetail(path: string): Promise<SessionListEntry 
     cwd: typeof header.cwd === "string" ? header.cwd : "",
     name,
     ...(role ? { role } : {}),
+    ...(origin ? { origin } : {}),
     parentSessionPath: typeof header.parentSession === "string" ? header.parentSession : undefined,
     created: Number.isNaN(headerTime) ? stats.mtime : new Date(headerTime),
     modified: lastActivityTime && lastActivityTime > 0

@@ -34,6 +34,13 @@ export const PROMPT_DOCUMENT_ENTRY_TYPE = "coilcoil-prompt-document-v1";
 /** Persisted session role marker (e.g. `{ version: 1, role: "chief" }` for Workspace Chief). */
 export const SESSION_ROLE_ENTRY_TYPE = "coilcoil-session-role-v1";
 
+/**
+ * Persisted marker for a session the user did not start, e.g.
+ * `{ version: 1, origin: "chief", sessionId }`. A copy of the session carries
+ * the entry along under a new id, and the id mismatch makes it the user's own.
+ */
+export const SESSION_ORIGIN_ENTRY_TYPE = "coilcoil-session-origin-v1";
+
 /** EventBus RPC channels used by the Workspace Chief extension to coordinate sessions in its workspace. */
 export const WORKSPACE_CHIEF_RPC_REQUEST_CHANNEL = "coilcoil:workspace-chief:rpc:v1:request";
 export const WORKSPACE_CHIEF_RPC_REPLY_PREFIX = "coilcoil:workspace-chief:rpc:v1:reply:";

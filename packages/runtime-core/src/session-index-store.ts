@@ -1,4 +1,4 @@
-import type { SessionRole } from "@coilcoil/runtime-protocol";
+import type { SessionOrigin, SessionRole } from "@coilcoil/runtime-protocol";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
@@ -9,7 +9,8 @@ import {
   type SessionListEntry,
 } from "./session-index.js";
 
-const INDEX_CACHE_VERSION = 1;
+/** Bump when an entry gains a field, or files indexed before keep answering without it. */
+const INDEX_CACHE_VERSION = 2;
 const PERSIST_DEBOUNCE_MS = 300;
 const STAT_CONCURRENCY = 32;
 const PARSE_CONCURRENCY = 16;
@@ -20,6 +21,7 @@ interface SerializedSessionListEntry {
   cwd: string;
   name?: string;
   role?: SessionRole;
+  origin?: SessionOrigin;
   parentSessionPath?: string;
   createdMs: number;
   modifiedMs: number;
@@ -99,6 +101,7 @@ function serializeEntry(entry: SessionListEntry): SerializedSessionListEntry {
     cwd: entry.cwd,
     ...(entry.name ? { name: entry.name } : {}),
     ...(entry.role ? { role: entry.role } : {}),
+    ...(entry.origin ? { origin: entry.origin } : {}),
     ...(entry.parentSessionPath ? { parentSessionPath: entry.parentSessionPath } : {}),
     createdMs: entry.created.getTime(),
     modifiedMs: entry.modified.getTime(),
@@ -114,6 +117,7 @@ function deserializeEntry(path: string, record: SerializedSessionListEntry): Ses
     cwd: record.cwd,
     name: record.name,
     ...(record.role ? { role: record.role } : {}),
+    ...(record.origin ? { origin: record.origin } : {}),
     parentSessionPath: record.parentSessionPath,
     created: new Date(record.createdMs),
     modified: new Date(record.modifiedMs),

@@ -15,6 +15,7 @@ import {
   type PlanApprovalState,
   type ProjectSnapshot,
   type SessionModelSelection,
+  type SessionOrigin,
   type SessionRole,
   type SessionSnapshot,
   type SessionSummary,
@@ -33,7 +34,7 @@ import {
   RUNTIME_BRIDGE_STATE_EVENT, SUBAGENT_ACTIVITY_CHANNEL, projectMemoryStatusByCwd,
 } from "./runtime-constants.js";
 import { installSetupRpc } from "./runtime-setup-rpc.js";
-import { installWorkspaceChiefRpc, markChiefSessionManager, sessionRoleFromEntries } from "./runtime-chief-rpc.js";
+import { installWorkspaceChiefRpc, markChiefSessionManager, markSessionOrigin, sessionOriginOf, sessionRoleFromEntries } from "./runtime-chief-rpc.js";
 import { installMemoryStatusChannel } from "./runtime-memory-status.js";
 import { installWorkflowDiagnostics } from "./runtime-workflow-diagnostics.js";
 import { installFeatureUsage } from "./runtime-feature-usage.js";
@@ -278,12 +279,14 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
       : { sessions };
   }
 
-  async createSession(cwd: string, selection?: SessionModelSelection, agentMode?: AgentMode): Promise<SessionSnapshot> {
+  async createSession(cwd: string, selection?: SessionModelSelection, agentMode?: AgentMode, origin?: SessionOrigin): Promise<SessionSnapshot> {
     const resolvedCwd = safeRealPath(cwd);
     if (!existsSync(resolvedCwd) || !statSync(resolvedCwd).isDirectory()) {
       throw new Error(`Project directory does not exist: ${resolvedCwd}`);
     }
-    return this.installSession(resolvedCwd, SessionManager.create(resolvedCwd, this.sessionDir), selection, agentMode);
+    const manager = SessionManager.create(resolvedCwd, this.sessionDir);
+    if (origin) markSessionOrigin(manager, origin);
+    return this.installSession(resolvedCwd, manager, selection, agentMode);
   }
 
   async createChiefSession(cwd: string, selection?: SessionModelSelection): Promise<SessionSnapshot> {
@@ -601,8 +604,10 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
     // Older sessions have no marker. An existing persisted name is still user-owned
     // for safety; only a truly unnamed session may enter automatic naming.
     const titleManuallySet = titleMarkers.titleManuallySet || Boolean(created.session.sessionManager.getSessionName()?.trim());
+    const origin = sessionOriginOf(created.session.sessionManager);
     const active: ActiveSession = {
       ...(role ? { role } : {}),
+      ...(origin ? { origin } : {}),
       cwd,
       session: created.session,
       unsubscribe: () => undefined,

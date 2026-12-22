@@ -1,8 +1,9 @@
 import type { EventBusController, SessionManager } from "@earendil-works/pi-coding-agent";
-import type { SessionRole } from "@coilcoil/runtime-protocol";
+import type { SessionOrigin, SessionRole } from "@coilcoil/runtime-protocol";
 import { memorySessionRead } from "@coilcoil/workflow/extensions/memory-session-read.ts";
 import { basename } from "node:path";
 import {
+  SESSION_ORIGIN_ENTRY_TYPE,
   SESSION_ROLE_ENTRY_TYPE,
   WORKSPACE_CHIEF_RPC_REPLY_PREFIX,
   WORKSPACE_CHIEF_RPC_REQUEST_CHANNEL,
@@ -107,6 +108,27 @@ export function sessionRoleFromEntries(entries: readonly unknown[]): SessionRole
     }
   }
   return undefined;
+}
+
+/** The origin one entry records for the session it is read from; undefined for anything else. */
+export function sessionOriginOfEntry(entry: unknown, sessionId: string): SessionOrigin | undefined {
+  if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== SESSION_ORIGIN_ENTRY_TYPE) return undefined;
+  if (!isRecord(entry.data) || entry.data.sessionId !== sessionId) return undefined;
+  return entry.data.origin === "chief" ? "chief" : undefined;
+}
+
+export function sessionOriginOf(sessionManager: SessionManager): SessionOrigin | undefined {
+  const sessionId = sessionManager.getSessionId();
+  for (const entry of sessionManager.getEntries()) {
+    const origin = sessionOriginOfEntry(entry, sessionId);
+    if (origin) return origin;
+  }
+  return undefined;
+}
+
+export function markSessionOrigin(sessionManager: SessionManager, origin: SessionOrigin): SessionManager {
+  sessionManager.appendCustomEntry(SESSION_ORIGIN_ENTRY_TYPE, { version: 1, origin, sessionId: sessionManager.getSessionId() });
+  return sessionManager;
 }
 
 export function markChiefSessionManager(sessionManager: SessionManager, cwd: string): SessionManager {

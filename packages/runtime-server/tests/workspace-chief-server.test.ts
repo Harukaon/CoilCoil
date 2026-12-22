@@ -140,9 +140,10 @@ class ChiefFakeRuntime {
     return this.snapshotValue;
   }
 
-  async createSession(cwd: string): Promise<SessionSnapshot> {
+  async createSession(cwd: string, _model?: unknown, _agentMode?: unknown, origin?: SessionSummary["origin"]): Promise<SessionSnapshot> {
     const now = new Date().toISOString();
     const summary: SessionSummary = {
+      ...(origin ? { origin } : {}),
       id: `worker-${this.ordinal}`,
       path: join(cwd, `.worker-${this.ordinal}.jsonl`),
       cwd,
@@ -371,6 +372,7 @@ test("open_workspace_chief reuses live chief before disk flush and coordinates w
     prompt: "先读记忆，再看接口文档。",
     start: true,
   }) as { started: boolean; session: SessionSummary & { running: boolean } };
+  assert.equal(createdWorker.session.origin, "chief");
   assert.equal(createdWorker.started, true);
   assert.equal(createdWorker.session.title, "AI-2001 需求调研");
   assert.equal(createdWorker.session.running, true);

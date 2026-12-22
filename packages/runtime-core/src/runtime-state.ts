@@ -20,6 +20,7 @@ import {
   type ResponseMetrics,
   type ContextClearingRecord,
   type RuntimeSummaryEvent,
+  type SessionOrigin,
   type SessionRole,
   type SkillConfigurationSnapshot,
   type SteeringMessage,
@@ -77,6 +78,7 @@ export interface ActiveSession {
    */
   compactionFailure?: { message: string; at: number };
   role?: SessionRole;
+  origin?: SessionOrigin;
   cwd: string;
   session: AgentSession;
   unsubscribe: () => void;

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createEventBus, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { createEventBus, SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { sessionSummary } from "../src/message-helpers.js";
 import {
   SESSION_ROLE_ENTRY_TYPE,
@@ -12,12 +12,16 @@ import {
 } from "../src/runtime-constants.js";
 import {
   installWorkspaceChiefRpc,
+  markSessionOrigin,
+  sessionOriginOf,
   sessionRoleFromEntries,
   workspaceChiefRpcReplyChannel,
   type WorkspaceChiefHost,
   type WorkspaceChiefWatchEvent,
 } from "../src/runtime-chief-rpc.js";
+import { SessionIndexStore } from "../src/session-index-store.js";
 import { listSessionsForCwd, readSessionHeaderCwd } from "../src/session-index.js";
+import { rewriteSessionHeaderCwd } from "../src/session-relocation.js";
 import {
   CHIEF_ALLOWED_BASE_TOOLS,
   configureSessionTools,
@@ -48,6 +52,50 @@ test("session-index reads persisted chief role and preserves it in sessionSummar
   assert.equal(sessionSummary(chief!).role, "chief");
   assert.equal(sessionSummary(worker!).role, undefined);
   assert.equal(sessionRoleFromEntries([{ type: "custom", customType: SESSION_ROLE_ENTRY_TYPE, data: { role: "chief" } }]), "chief");
+});
+
+test("a session the chief created keeps its origin through the cache, a rename and a move, but a copy does not", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "coilcoil-origin-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "sessions");
+  const cache = join(root, "session-index-cache.json");
+  const cwd = join(root, "project");
+  const say = (manager: SessionManager, text: string) => manager.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: Date.now() });
+  // Every call reads as a freshly started app: a new store over the cache on disk.
+  const origins = async (workspace: string) => {
+    const store = new SessionIndexStore(dir, cache);
+    const listed = await store.listForCwd(workspace);
+    store.flush();
+    return Object.fromEntries(listed.map((entry) => [entry.id, sessionSummary(entry).origin]));
+  };
+
+  const dispatched = markSessionOrigin(SessionManager.create(cwd, dir), "chief");
+  say(dispatched, "派发的任务");
+  const own = SessionManager.create(cwd, dir);
+  say(own, "[工作区总管派发]\n\n总管发来的消息");
+  const expected = { [dispatched.getSessionId()]: "chief", [own.getSessionId()]: undefined };
+  assert.deepEqual(await origins(cwd), expected);
+  assert.deepEqual(await origins(cwd), expected, "served from the cache on disk");
+
+  // An index written before the field existed must not keep answering without it.
+  const stale = JSON.parse(readFileSync(cache, "utf8"));
+  stale.version = 1;
+  for (const file of Object.values(stale.files) as Array<{ entry: { origin?: string } }>) delete file.entry.origin;
+  writeFileSync(cache, JSON.stringify(stale), "utf8");
+  assert.deepEqual(await origins(cwd), expected);
+
+  const path = dispatched.getSessionFile()!;
+  SessionManager.open(path, dir).appendSessionInfo("改过名字");
+  assert.deepEqual(await origins(cwd), expected);
+  assert.equal(sessionOriginOf(SessionManager.open(path, dir)), "chief");
+
+  const copy = SessionManager.forkFrom(path, cwd, dir);
+  assert.equal(sessionOriginOf(copy), undefined);
+  assert.deepEqual(await origins(cwd), { ...expected, [copy.getSessionId()]: undefined });
+
+  const target = join(root, "other");
+  rewriteSessionHeaderCwd(path, target);
+  assert.deepEqual(await origins(target), { [dispatched.getSessionId()]: "chief" });
 });
 
 test("configureSessionTools restricts chief sessions to read-only, shared MCP, and chief tools", async () => {

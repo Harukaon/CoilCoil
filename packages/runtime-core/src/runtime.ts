@@ -564,6 +564,7 @@ export class CoilCoilRuntime extends RuntimeSessionEvents {
     const firstUserMessage = reconstructed.messages.find((message) => message.role === "user");
     const summary: SessionSummary = {
       ...(active.role ? { role: active.role } : {}),
+      ...(active.origin ? { origin: active.origin } : {}),
       id: active.session.sessionId,
       path: sessionFile,
       cwd: active.cwd,

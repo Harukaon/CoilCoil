@@ -8,6 +8,7 @@ import {
   type PromptDocument,
   type PromptPart,
   type PromptImage,
+  type SessionOrigin,
   type SessionRole,
   type SessionSummary,
   type SubagentActivity,
@@ -590,11 +591,13 @@ export type SessionSummarySource = Pick<
   "id" | "path" | "cwd" | "name" | "firstMessage" | "created" | "modified" | "messageCount"
 > & {
   role?: SessionRole;
+  origin?: SessionOrigin;
 };
 
 export function sessionSummary(info: SessionSummarySource): SessionSummary {
   return {
     ...(info.role ? { role: info.role } : {}),
+    ...(info.origin ? { origin: info.origin } : {}),
     id: info.id,
     path: info.path,
     cwd: info.cwd,
