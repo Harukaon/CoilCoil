@@ -65,11 +65,7 @@ export async function run({ app, page, paths, remotePort, ui, check, shot }) {
   await menu(rowIn(treeA, "派发甲"), "重命名");
   const input = treeA.locator(".conversation-rename-input");
   check("重命名输入框旁标识也在", (await treeA.locator(".conversation-row.renaming").locator(mark).count()) === 1);
-  // 选「重命名」后右键菜单不会自己关，先关掉再点进输入框。
-  await page.keyboard.press("Escape");
-  await page.getByRole("menuitem").first().waitFor({ state: "detached" });
-  await input.click();
-  await page.keyboard.press("ControlOrMeta+A");
+  await ui.waitFor(() => input.evaluate((element) => document.activeElement === element));
   await page.keyboard.insertText("派发甲改名");
   await page.keyboard.press("Enter");
   check("重命名后标识还在", await ui.waitFor(() => marked(treeA, "派发甲改名")));

@@ -124,6 +124,14 @@ function ConversationCopyItems({ session }: { session: SessionSummary }): React.
 
 type ConversationRenameScope = "project" | "pinned" | "recent";
 
+/**
+ * A closing menu hands focus back to whatever had it before. After 「重命名」
+ * that would pull it out of the rename field, and losing focus ends the rename.
+ */
+function keepRenameFocus(event: Event, renaming: boolean): void {
+  if (renaming) event.preventDefault();
+}
+
 function ConversationMenu({ project, session, activity, projects, onStartRename, onPin, onFork, onMove, onArchive, onDelete }: {
   project: ProjectSelection;
   session: SessionSummary;
@@ -157,10 +165,7 @@ function ConversationMenu({ project, session, activity, projects, onStartRename,
     <ContextMenu.Item
       className="conversation-context-item"
       disabled={activity?.running}
-      onSelect={(event) => {
-        event.preventDefault();
-        onStartRename();
-      }}
+      onSelect={onStartRename}
     >
       <Pencil size={13} /><span>重命名</span>
     </ContextMenu.Item>
@@ -267,7 +272,7 @@ function CrossProjectSessionRow({ project, session, activity, pinned, variant, a
       </div>
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
-      <ContextMenu.Content className="conversation-context-menu" collisionPadding={8}>{menu}</ContextMenu.Content>
+      <ContextMenu.Content className="conversation-context-menu" collisionPadding={8} onCloseAutoFocus={(event) => keepRenameFocus(event, renaming)}>{menu}</ContextMenu.Content>
     </ContextMenu.Portal>
   </ContextMenu.Root>;
 }
@@ -703,7 +708,7 @@ export function WorkspaceSidebar({
                     </div>
                   </ContextMenu.Trigger>
                   <ContextMenu.Portal>
-                    <ContextMenu.Content className="conversation-context-menu" collisionPadding={8}>
+                    <ContextMenu.Content className="conversation-context-menu" collisionPadding={8} onCloseAutoFocus={(event) => keepRenameFocus(event, renaming)}>
                       <ConversationMenu
                         project={project}
                         session={session}
