@@ -24,6 +24,7 @@ import {
 } from "./runtime-utils.js";
 import { COILCOIL_IMAGE_RESIZE } from "@coilcoil/workflow/extensions/image-limits.js";
 import { splitInlineThinking } from "./inline-thinking.js";
+import { providerErrorText } from "./provider-error-text.js";
 
 /** A prompt CoilCoil handed to Pi, waiting for Pi to echo it back as a user message. */
 export interface PendingUserPrompt {
@@ -391,7 +392,7 @@ export function mapMessage(message: unknown, id: string, order: number, entryId?
       order,
       role: "assistant",
       model: provider && modelId ? { provider, id: modelId } : undefined,
-      text: split.text || (failed ? stringValue(message.errorMessage) : ""),
+      text: split.text || (failed ? providerErrorText(stringValue(message.errorMessage), messageTimestamp(message)) : ""),
       thinking: split.thinking || undefined,
       timestamp: messageTimestamp(message),
       isError: stopReason === "error",

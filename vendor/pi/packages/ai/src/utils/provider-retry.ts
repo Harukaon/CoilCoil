@@ -129,6 +129,11 @@ export async function retryProviderRequest<T>(
 				const headers = error.headers ? headersToRecord(error.headers) : {};
 				await options.onErrorResponse?.({ status: error.status, headers });
 			}
+			// CoilCoil: also check the hinted delay when no provider retries remain, so the
+			// agent-level retry loop can see that waiting a few seconds is pointless.
+			if (retriesRemaining <= 0 && isProviderError(error) && error.status === 429) {
+				getRetryDelayMs(error, 0, options.maxRetryDelayMs);
+			}
 			if (retriesRemaining <= 0 || !isProviderError(error) || !isRetryableProviderError(error)) throw error;
 			if (error.status !== undefined && options.noRetryStatuses?.includes(error.status)) throw error;
 

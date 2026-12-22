@@ -29,6 +29,10 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	// workspace admin. Only the admin can raise it.
 	"subscription_sharing_workplace_individual_usage_limit_exceeded",
 
+	// CoilCoil: provider-retry.ts and the Codex transport raise this when the provider asks
+	// for a longer wait than maxRetryDelayMs. Short agent-level backoff cannot succeed.
+	"Server requested \\d+s retry delay",
+
 	// Zhipu/Z.ai (open.bigmodel.cn) error code 1308: the plan's usage limit is
 	// reached, sent as HTTP 429. It resets after hours, not seconds (#11537).
 	'"code"\\s*:\\s*"?1308(?![0-9])',

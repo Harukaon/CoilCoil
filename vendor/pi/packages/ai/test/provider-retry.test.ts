@@ -55,6 +55,18 @@ describe("provider request retries", () => {
 		expect(request).toHaveBeenCalledTimes(1);
 	});
 
+	it("reports a long 429 wait even when no provider retries remain", async () => {
+		const request = vi.fn<() => Promise<string>>().mockRejectedValue(providerError(429, { "retry-after": "5502" }));
+
+		await expect(retryProviderRequest(request)).rejects.toThrow("Server requested 5502s retry delay (max: 60s)");
+		expect(request).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the original 429 when the hinted wait is short and no retries remain", async () => {
+		const error = providerError(429, { "retry-after": "5" });
+		await expect(retryProviderRequest(() => Promise.reject(error))).rejects.toBe(error);
+	});
+
 	it("allows disabling the provider-requested retry delay cap", async () => {
 		vi.useFakeTimers();
 		const request = vi

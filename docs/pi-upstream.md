@@ -18,6 +18,14 @@ Product behavior should remain in CoilCoil packages whenever Pi's public SDK or
 extension APIs are sufficient. Changes belong in `vendor/pi` only when the
 embedded runtime requires a capability that cannot be implemented outside Pi.
 
+## Long provider waits (2026-12-22)
+
+- `provider-retry.ts` reports a 429 whose requested wait exceeds
+  `maxRetryDelayMs` even when no provider retries remain, and `retry.ts` treats
+  that report as non-retryable. On 2026-12-19 a 90-minute subscription limit was
+  retried 18 times in six minutes because the wait never reached the agent loop.
+  Keep both changes at the next Pi sync.
+
 ## GPT-6.3 Astra catalog update (2026-12-12)
 
 - Pi main at `d71e7d693` still lacked the Codex entry. Added `gpt-6.3-astra` to

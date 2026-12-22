@@ -21,6 +21,7 @@ describe("upstream retry classification regressions", () => {
 		'429 {"error":{"code":"1308","message":"usage limit reached"}}',
 		'429 {"error":{"code":1308,"message":"usage limit reached"}}',
 		"429 subscription_sharing_workplace_individual_usage_limit_exceeded",
+		"Server requested 5502s retry delay (max: 60s). 429 rate_limit_error",
 	])("does not retry deterministic failures: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
 	});
