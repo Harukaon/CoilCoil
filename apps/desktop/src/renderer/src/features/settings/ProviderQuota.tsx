@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ModelProviderQuotaResult, SubscriptionProvider } from "@coilcoil/runtime-protocol";
 import { quotaPercent, quotaPlanLabel, quotaResetLabel } from "./providerQuotaPresentation";
 import "./providerQuota.css";
+import { countFeature } from "../../featureUse";
 
 /** 每个服务商上次查到的额度。重新打开设置时先显示它，同时在后台刷新。 */
 const lastQuotas = new Map<string, ModelProviderQuotaResult>();
@@ -65,7 +66,7 @@ export function ProviderQuota({ provider, subscriptionProvider, loggedIn, runtim
   return <section className="provider-quota" aria-label="订阅额度" aria-busy={loading}>
     <div className="provider-quota-heading">
       <div><strong>订阅额度</strong>{loggedIn && plan ? <span>{plan}</span> : null}</div>
-      {loggedIn ? <button className="provider-quota-refresh" type="button" disabled={loading} onClick={() => { void load(true); }} aria-label="刷新订阅额度">
+      {loggedIn ? <button className="provider-quota-refresh" type="button" disabled={loading} onClick={() => { countFeature("provider.quota"); void load(true); }} aria-label="刷新订阅额度">
         {loading ? <LoaderCircle className="spin" size={12} /> : <RefreshCw size={12} />}{loading ? "查询中" : "刷新"}
       </button> : null}
     </div>

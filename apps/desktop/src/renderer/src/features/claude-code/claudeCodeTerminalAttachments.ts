@@ -1,5 +1,6 @@
 import { MAX_CLAUDE_CODE_ATTACHMENT_BATCH_BYTES, MAX_CLAUDE_CODE_ATTACHMENT_BYTES, type ClaudeCodeAttachmentInput, type ClaudeCodeAttachmentResult } from "../../../../shared/claude-code";
 import type { CoilCoilDesktopApi } from "../../../../shared/desktop-api";
+import { countFeature } from "../../featureUse";
 
 type AttachmentAPI = Pick<CoilCoilDesktopApi, "isRemote" | "filePath" | "prepareClaudeCodeAttachments" | "prepareClaudeCodeClipboardImage">;
 interface AttachmentTerminal { paste(text: string): void; focus(): void; readonly modes?: { readonly bracketedPasteMode: boolean } }
@@ -45,6 +46,7 @@ export function bindClaudeCodeTerminalAttachments(binding: AttachmentBinding): (
       if (disposed || binding.getGeneration() !== generation) return;
       const result = await prepare();
       if (!result || disposed || binding.getGeneration() !== generation || result.generation !== generation || result.sessionId !== binding.sessionId) return;
+      countFeature("claude.attach");
       const quoted = quoteClaudeAttachmentPaths(result.paths);
       // Claude's image detector handles a whole, unquoted path inside one
       // bracketed paste. Quoting it as shell text prevents native attachment.

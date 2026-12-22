@@ -25,6 +25,7 @@ import {
   subagentUsable,
 } from "../subagents/subagentProfiles";
 import { useSubagentProfiles } from "../subagents/useSubagentProfiles";
+import { countFeature } from "../../featureUse";
 
 type CustomProfile = SubagentProfileInfo & { source: SubagentProfileScope };
 
@@ -62,6 +63,7 @@ export function SubagentSettings({
         input: { models: subagentModelsToSave(list.profiles, models) },
       }, runtimeId);
       setModels(result.models);
+      countFeature("subagent.custom");
       const count = list.profiles.filter((profile) => subagentUsable(profile, result.models)).length;
       toastSuccess(count > 0
         ? `已保存子 Agent 模型配置（${count}/${list.profiles.length}）`
@@ -78,6 +80,7 @@ export function SubagentSettings({
     const creating = !form?.profile;
     try {
       list.replace(await window.coilcoil.request<SubagentProfilesSnapshot>({ type: "save_subagent_profile", input, cwd }, runtimeId));
+      countFeature("subagent.custom");
     } catch (caught) {
       return errorText(caught);
     }
@@ -118,6 +121,7 @@ export function SubagentSettings({
       if (!snapshot.profiles.some((profile) => profile.name === removing.name)) {
         setModels((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== removing.name)));
       }
+      countFeature("subagent.custom");
       toastSuccess(`已删除子 Agent「${removing.name}」`);
       setRemoving(undefined);
     } catch (caught) {

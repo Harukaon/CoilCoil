@@ -33,13 +33,14 @@ import { SkillSettings } from "./SkillSettings";
 import { StorageSettings } from "./StorageSettings";
 import { ComputerUseSettings } from "./ComputerUseSettings";
 import { SubagentSettings } from "./SubagentSettings";
+import { SETTINGS_FEATURES, type SettingsSection } from "./settingsFeatures";
 import "./settings.css";
 import { Checkbox, Field, TextArea, TextField } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 /** Keep in step with the sidebar width in mobile.css. */
 const SETTINGS_MOBILE_SIDEBAR_WIDTH = 220;
 
-type SettingsSection = "models" | "subagents" | "mcp" | "skills" | "shortcuts" | "remote" | "storage" | "computer" | "appearance";
 const MASKED_SECRET_VALUE = "••••••";
 const SETTINGS_SIDEBAR_WIDTH_KEY = "coilcoil.settings-sidebar-width";
 const DEFAULT_SETTINGS_SIDEBAR_WIDTH = 220;
@@ -287,6 +288,7 @@ function McpSettings({ runtimeId, cwd, jsonOpen, closeJson }: { runtimeId?: stri
       setConfiguration(next);
       if (selection.current === selectedName) selectServer(next.servers.find((item) => item.name === server.name));
       afterEdit();
+      countFeature("mcp.manage");
       toastSuccess("已保存 MCP 服务器。");
     } catch (caught) {
       if (active.current) toastError(caught instanceof Error ? caught.message : String(caught));
@@ -325,6 +327,7 @@ function McpSettings({ runtimeId, cwd, jsonOpen, closeJson }: { runtimeId?: stri
    */
   const runAuth = async (server: string): Promise<void> => {
     startingAuth.current = server;
+    countFeature("mcp.auth");
     requests.deferAuth();
     setCheckResult(undefined);
     const started = mcpAuthFlowStarted(server);
@@ -393,6 +396,7 @@ function McpSettings({ runtimeId, cwd, jsonOpen, closeJson }: { runtimeId?: stri
 
   const logout = async (): Promise<void> => {
     if (!selectedName) return;
+    countFeature("mcp.auth");
     setLoggingOut(true);
     setCheckResult(undefined);
     try {
@@ -432,6 +436,7 @@ function McpSettings({ runtimeId, cwd, jsonOpen, closeJson }: { runtimeId?: stri
       setConfiguration(next);
       const saved = next.servers.find((server) => server.name === name);
       if (saved && selection.current === name) setDraft((current) => ({ ...current, disabled: saved.disabled }));
+      countFeature("mcp.manage");
       toastSuccess(enabling ? `已启用 ${name}` : `已停用 ${name}（Agent 将看不到它）`);
       afterEdit();
     } catch (caught) {
@@ -463,6 +468,7 @@ function McpSettings({ runtimeId, cwd, jsonOpen, closeJson }: { runtimeId?: stri
         setListRemoveArmed(undefined);
       }
       afterEdit();
+      countFeature("mcp.manage");
       toastSuccess(`已删除 MCP 服务器 ${removing}。`);
     } catch (caught) {
       if (!active.current) return;
@@ -620,6 +626,10 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
   onReplayOnboarding?: () => void;
 }): React.JSX.Element | null {
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const show = (next: SettingsSection): void => {
+    if (next !== section) countFeature(SETTINGS_FEATURES[next]);
+    setSection(next);
+  };
   const mobile = useMobileRemote();
   const hostLabel = platformComputerLabel(rendererPlatform());
   /**
@@ -702,18 +712,18 @@ export function SettingsDialog({ configuration, open, onClose, onSaved, runtimeI
         <div className="settings-window-drag window-drag" />
         <button className="settings-sidebar-home" type="button" aria-label="返回工作区" onClick={onClose}><ArrowLeft size={15} /><span>返回工作区</span></button>
         <nav className="settings-tabs" aria-label="设置栏目">
-          <button className={section === "models" ? "active" : ""} type="button" onClick={() => setSection("models")}><Settings size={15} />模型与服务商</button>
-          <button className={section === "subagents" ? "active" : ""} type="button" onClick={() => setSection("subagents")}><Bot size={15} />子 Agent</button>
-          <button className={section === "mcp" ? "active" : ""} type="button" onClick={() => setSection("mcp")}><Network size={15} />MCP</button>
-          <button className={section === "skills" ? "active" : ""} type="button" onClick={() => setSection("skills")}><Sparkles size={15} />技能</button>
+          <button className={section === "models" ? "active" : ""} type="button" onClick={() => show("models")}><Settings size={15} />模型与服务商</button>
+          <button className={section === "subagents" ? "active" : ""} type="button" onClick={() => show("subagents")}><Bot size={15} />子 Agent</button>
+          <button className={section === "mcp" ? "active" : ""} type="button" onClick={() => show("mcp")}><Network size={15} />MCP</button>
+          <button className={section === "skills" ? "active" : ""} type="button" onClick={() => show("skills")}><Sparkles size={15} />技能</button>
           {/* 「快捷键」栏目暂时撤掉：它底下只有「快速提问气泡」这一项，而那个功能
               已经整条停用了（#39，见 main/bubble-window.ts）。这里是唯一能进到那页
               的入口，撤掉之后就没有地方能再给气泡设快捷键。页面本身留着，功能回来
               时把这个按钮放回去即可。 */}
-          {rendererPlatform() === "darwin" ? <button className={section === "computer" ? "active" : ""} type="button" onClick={() => setSection("computer")}><MousePointerClick size={15} />电脑操作</button> : null}
-          {mobile ? null : <button className={section === "remote" ? "active" : ""} type="button" onClick={() => setSection("remote")}><Smartphone size={15} />远程控制</button>}
-          <button className={section === "appearance" ? "active" : ""} type="button" onClick={() => setSection("appearance")}><Palette size={15} />外观</button>
-          <button className={section === "storage" ? "active" : ""} type="button" onClick={() => setSection("storage")}><HardDrive size={15} />存储空间</button>
+          {rendererPlatform() === "darwin" ? <button className={section === "computer" ? "active" : ""} type="button" onClick={() => show("computer")}><MousePointerClick size={15} />电脑操作</button> : null}
+          {mobile ? null : <button className={section === "remote" ? "active" : ""} type="button" onClick={() => show("remote")}><Smartphone size={15} />远程控制</button>}
+          <button className={section === "appearance" ? "active" : ""} type="button" onClick={() => show("appearance")}><Palette size={15} />外观</button>
+          <button className={section === "storage" ? "active" : ""} type="button" onClick={() => show("storage")}><HardDrive size={15} />存储空间</button>
           {onReplayOnboarding && !mobile ? (
             <button className="settings-sidebar-replay" type="button" onClick={onReplayOnboarding}>
               <Compass size={14} />重新查看引导

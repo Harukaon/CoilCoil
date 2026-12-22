@@ -36,6 +36,7 @@ import { nextScrollDownVisible } from "./scrollDownVisibility";
 import { useActivityGroupVirtualization } from "./useActivityGroupVirtualization";
 import { PlanApprovalCard } from "../plans/PlanApprovalCard";
 import { SubagentCard, SubagentDetailDialog } from "../subagents/SubagentActivity";
+import { countFeature } from "../../featureUse";
 
 function turnModelName(
   model: ChatMessage["model"],
@@ -176,6 +177,10 @@ export function ConversationPane({
   const pendingAnchorScroll = useRef<string>(undefined);
   const [selectedSubagentId, setSelectedSubagentId] = useState<string>();
   const selectedSubagent = subagents.find((activity) => activity.id === selectedSubagentId);
+  const openSubagent = (activity: SubagentActivity): void => {
+    countFeature("subagent.view");
+    setSelectedSubagentId(activity.id);
+  };
   const isChief = !pendingProjectPath && activeConversation?.role === "chief";
   const conversationTitle = pendingProjectPath ? "新对话" : activeConversation?.title ?? "新建对话";
   const slashMenu = useSlashMenu({
@@ -281,6 +286,7 @@ export function ConversationPane({
   }, [timelineRef]);
 
   const jumpToAnchor = useCallback((anchor: PromptAnchor): void => {
+    countFeature("chat.prompt-nav");
     if (anchor.index < timelineStart) {
       // 目标还在未加载的历史里：先展开到该轮，再由 layout effect 定位。
       pendingAnchorScroll.current = anchor.id;
@@ -346,7 +352,7 @@ export function ConversationPane({
                   continuation={item.continuation}
                   running={running && index === visibleTimeline.length - 1}
                   modelName={turnModelName(item.model, configuration, snapshot?.model?.name ?? "Agent")}
-                  renderSubagent={(activity) => <SubagentCard activity={activity} onOpen={(selected) => setSelectedSubagentId(selected.id)} />}
+                  renderSubagent={(activity) => <SubagentCard activity={activity} onOpen={openSubagent} />}
                   renderPlan={(plan) => <PlanApprovalCard plan={plan} onApprove={onApprovePlan} onReject={onRejectPlan} />}
                 />
               ))}
@@ -394,7 +400,7 @@ export function ConversationPane({
               commands={slashMenu.slashActive ? slashMenu.filteredItems : undefined}
               commandIndex={slashMenu.itemIndex}
               onSelectCommand={slashMenu.selectItem}
-              onOpenSubagent={(activity) => setSelectedSubagentId(activity.id)}
+              onOpenSubagent={openSubagent}
               onCancelQueued={onCancelQueuedPrompt}
               onPromoteQueued={onPromoteQueuedPrompt}
               onStopGoal={onStopGoal}

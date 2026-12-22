@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { SkillConfigurationSnapshot, SkillEntry, SkillSource } from "@coilcoil/runtime-protocol";
 import { toastError, toastSuccess } from "../../ui/toast";
 import { canDeleteSkill, canRemoveSkill, managedSkills, skillCountLabel, skillStateLabel, skillSwitchLabel, skillToggleTarget } from "./skillPolicy";
+import { countFeature } from "../../featureUse";
 
 const sourceLabel: Record<SkillSource, string> = {
   user: "用户",
@@ -55,6 +56,7 @@ export function SkillSettings({ runtimeId, cwd }: { runtimeId?: string; cwd?: st
     setBusy(true);
     try {
       setConfiguration(await action());
+      countFeature("skills.manage");
       if (success) toastSuccess(success);
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));

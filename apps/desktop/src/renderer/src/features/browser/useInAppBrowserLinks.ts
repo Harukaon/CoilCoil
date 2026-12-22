@@ -2,6 +2,7 @@ import { useCallback, useEffect } from "react";
 import { rendererPlatform } from "../../platform";
 import type { MarkdownSessionTarget } from "../conversation/markdownFileLinks";
 import { wantsNewFileTab } from "../files/filePaths";
+import { countFeature } from "../../featureUse";
 
 /**
  * Whether this click asked for the built-in browser rather than the real one.
@@ -59,7 +60,9 @@ export function useInAppBrowserLinks({
    * of their logins. The panel stays one modifier away.
    */
   const openLink = useCallback((url: string, inApp: boolean): void => {
+    countFeature("chat.open-link");
     if (inApp) {
+      countFeature("browser.open");
       openInApp(url);
       return;
     }
@@ -90,11 +93,13 @@ export function useInAppBrowserLinks({
         // The right-hand panel is the workspace tree and single-file previews.
         // A folder belongs to the operating system's file manager instead.
         if (fileLink?.dataset.fileKind === "directory") {
+          countFeature("files.locate");
           void window.coilcoil.revealPath(filePath).catch((error: unknown) => {
             reportError(error instanceof Error ? error.message : String(error));
           });
           return;
         }
+        countFeature("files.preview");
         openFile(filePath, wantsNewFileTab(event));
         return;
       }

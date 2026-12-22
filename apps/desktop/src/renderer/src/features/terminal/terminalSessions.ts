@@ -1,3 +1,5 @@
+import { countFeature } from "../../featureUse";
+
 /**
  * Open a shell for `cwd` and name it.
  *
@@ -9,6 +11,7 @@
  */
 export async function openTerminalSession(cwd: string): Promise<string | undefined> {
   const sessions = await window.coilcoil.createTerminal(cwd);
+  countFeature("terminal.open");
   const forCwd = sessions.filter((item) => item.cwd === cwd);
   return (forCwd.length ? forCwd : sessions).at(-1)?.id;
 }

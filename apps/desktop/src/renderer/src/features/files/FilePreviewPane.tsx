@@ -16,6 +16,7 @@ import { copyPath, revealLabel, revealPath } from "./pathActions";
 import { VideoPreview } from "./VideoPreview";
 import "./preview.css";
 import { TextArea } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 const PREVIEW_MARKDOWN_PLUGINS = [remarkGfm];
 const PREVIEW_MARKDOWN_COMPONENTS: Components = {
@@ -75,6 +76,7 @@ export function FilePreviewPane({ preview, root, loading, error, onClose, editor
         toastError(result.message);
         return;
       }
+      countFeature("files.edit");
       toastSuccess(`已保存 ${preview.name}`);
       editor.setSession(undefined);
       setDiscardArmed(false);

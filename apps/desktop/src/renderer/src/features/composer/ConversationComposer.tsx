@@ -13,6 +13,7 @@ import { ModelPicker } from "./ModelPicker";
 import type { PromptEditorHandle } from "./PromptEditor";
 import { PromptImagePreview } from "./PromptImagePreview";
 import { TiptapPromptEditor } from "./TiptapPromptEditor";
+import { countFeature } from "../../featureUse";
 
 export type ComposerVariant = "footer" | "inline";
 
@@ -122,6 +123,7 @@ export function ConversationComposer({
       const trailingSpace = after.length && !/^\s/.test(after) ? " " : "";
       const insertion = `${leadingSpace}${paths.map(quotePath).join(" ")}${trailingSpace}`;
       onReplaceTextRange(start, start, insertion);
+      countFeature("chat.path");
       requestAnimationFrame(() => {
         inputRef.current?.focus();
         inputRef.current?.setCaretOffset(start + insertion.length);

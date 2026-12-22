@@ -7,6 +7,7 @@ import { PageFindBar } from "./PageFindBar";
 import { PageSelectPicker } from "./PageSelectPicker";
 import { PageValuePicker } from "./PageValuePicker";
 import { TextArea } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 /**
  * 面板里的一张离屏页面：显示它的实时画面，用户在画面上的操作原样送进页面。
@@ -58,12 +59,19 @@ export function LivePageSurface({ tab, scopeId, remoteFrame, onReload, onBack, o
 
   // 页面内查找（⌘F）：查找栏开着吗、最近一次的结果。
   const [findOpen, setFindOpen] = useState(false);
+  const findCounted = useRef(false);
   const [findResult, setFindResult] = useState<{ matches: number; active: number }>();
   const find = useCallback((text: string, forward: boolean, newSearch: boolean): void => {
     if (newSearch) setFindResult(undefined);
+    // One use per time the bar is opened, not one per letter typed.
+    if (text && !findCounted.current) {
+      findCounted.current = true;
+      countFeature("browser.find");
+    }
     window.coilcoil.findInBrowserPage(scopeId, tab.id, text ? { text, forward, newSearch } : { stop: true });
   }, [scopeId, tab.id]);
   const closeFind = useCallback((): void => {
+    findCounted.current = false;
     setFindOpen(false);
     setFindResult(undefined);
     window.coilcoil.findInBrowserPage(scopeId, tab.id, { stop: true });
@@ -292,6 +300,7 @@ export function LivePageSurface({ tab, scopeId, remoteFrame, onReload, onBack, o
       const point = pagePoint(event.clientX, event.clientY);
       const files = Array.from(event.dataTransfer.files);
       if (!point || !files.length) return;
+      countFeature("browser.drop-file");
       window.coilcoil.dropFilesIntoBrowserPage(scopeId, tab.id, { ...point, modifiers: modifiersOf(event) }, files);
       proxyRef.current?.focus({ preventScroll: true });
     },

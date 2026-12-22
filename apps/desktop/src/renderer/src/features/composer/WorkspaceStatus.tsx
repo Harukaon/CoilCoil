@@ -5,6 +5,7 @@ import type { CSSProperties } from "react";
 import { summarizeCacheUsage } from "@coilcoil/runtime-protocol";
 import type { AgentMode, ContextUsage, ProjectSelection, ResponseMetrics, RuntimeTokenBreakdown } from "@coilcoil/runtime-protocol";
 import { AgentModePicker } from "./AgentModePicker";
+import { countFeature } from "../../featureUse";
 
 function pathLabel(path: string): string {
   const normalized = path.replace(/[\\/]+$/, "");
@@ -29,6 +30,8 @@ function performanceGrade(metrics: ResponseMetrics): "excellent" | "good" | "fai
   if (firstToken <= 20_000 && speed >= 10) return "fair";
   return "slow";
 }
+
+const countOpened = (open: boolean): void => { if (open) countFeature("chat.metrics"); };
 
 export function WorkspaceStatus({
   project,
@@ -79,7 +82,7 @@ export function WorkspaceStatus({
       </div>
       <div className="composer-metrics">
         {metricSummary ? <span className="response-metrics">{metricSummary}</span> : null}
-        {responseMetrics || hasPerformanceHistory ? <Popover.Root>
+        {responseMetrics || hasPerformanceHistory ? <Popover.Root onOpenChange={countOpened}>
           <Popover.Trigger asChild>
             <button className="performance-trigger" type="button" aria-label="查看模型性能历史" title="模型响应性能">
               <span className={`performance-signal ${responseMetrics ? performanceGrade(responseMetrics) : "unknown"}`}><i /><i /><i /></span>
@@ -103,7 +106,7 @@ export function WorkspaceStatus({
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root> : null}
-        <Popover.Root>
+        <Popover.Root onOpenChange={countOpened}>
           <Popover.Trigger asChild>
             <button className="context-trigger" type="button" aria-label="查看上下文 Token 详情" title={`上下文 ${contextUsage?.percent === null || contextUsage?.percent === undefined ? "未知" : `${contextUsage.percent.toFixed(1)}%`}`}>
               <span className="context-ring" style={{ "--context-percent": `${percent}%` } as CSSProperties}><i /></span>

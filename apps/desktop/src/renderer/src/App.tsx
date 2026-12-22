@@ -3,8 +3,6 @@ import type {
   AgentMode,
   ChatMessage,
   MoveSessionResult,
-  PlanApprovalState,
-  PlanExecutionTarget,
   ProjectSelection,
   ProjectSnapshot,
   PromptDocument,
@@ -22,6 +20,7 @@ import { createPromptSubmissionHandler } from "./features/conversation/submitCon
 import { SessionRestoreController } from "./features/conversation/sessionRestore";
 import { buildConversationTimeline } from "./features/conversation/buildConversationTimeline";
 import { SettingsDialog } from "./features/settings/SettingsDialog";
+import { SETTINGS_FEATURES } from "./features/settings/settingsFeatures";
 import { AppView } from "./AppView";
 import { useClaudeCodeSessions } from "./features/claude-code/useClaudeCodeSessions";
 import type { ClaudeCodeSshTarget } from "../../shared/claude-code";
@@ -36,6 +35,7 @@ import { activityFromSnapshot, type SessionActivityState } from "./features/work
 import { upsertSessionSummary } from "./features/workspaces/sessionList";
 import { useDockBadge } from "./features/workspaces/useDockBadge";
 import { useSessionControls } from "./hooks/useSessionControls";
+import { usePlanReview } from "./hooks/usePlanReview";
 import { useConversationActions } from "./features/workspaces/useConversationActions";
 import { useWorkspaceChief } from "./features/workspaces/useWorkspaceChief";
 import { useWorkspaceInspector } from "./features/inspector/useWorkspaceInspector";
@@ -63,6 +63,7 @@ import {
 } from "./appState";
 import { OnboardingScreen } from "./features/onboarding/OnboardingScreen";
 import { useOnboarding } from "./features/onboarding/useOnboarding";
+import { countFeature } from "./featureUse";
 
 type WorkspaceSurface = "conversation" | "skills" | "memory" | "usage";
 
@@ -368,6 +369,7 @@ export default function App(): React.JSX.Element {
       }
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault();
+        if (!settingsOpen) countFeature(SETTINGS_FEATURES[settingsSection]);
         setSettingsOpen(true);
       }
     };
@@ -401,6 +403,7 @@ export default function App(): React.JSX.Element {
   const openProject = async (): Promise<void> => {
     const selection = await window.coilcoil.selectProject();
     if (!selection) return;
+    countFeature("workspace.open");
     const next = uniqueProjects([...projects, selection]);
     setProjects(next);
     saveMountedProjects(next);
@@ -434,7 +437,7 @@ export default function App(): React.JSX.Element {
     }
     prepareConversationView(owner);
     setPendingProjectPath(undefined);
-    await claudeCode.open(owner.path);
+    if ((await claudeCode.open(owner.path)).status === "opened") countFeature("claude.new");
   };
 
   const startClaudeCodeSshConversation = async (owner: ProjectSelection, ssh: ClaudeCodeSshTarget): Promise<void> => {
@@ -443,6 +446,7 @@ export default function App(): React.JSX.Element {
     const result = await claudeCode.open(owner.path, undefined, ssh);
     if (result.status === "failed") throw new Error(result.error);
     if (result.status === "cancelled") throw new Error("会话选择已切换，请重新启动。");
+    countFeature("claude.ssh");
   };
 
   const openConversation = async (owner: ProjectSelection, session: SessionSummary): Promise<void> => {
@@ -506,7 +510,7 @@ export default function App(): React.JSX.Element {
 
   const deleteConversation = useCallback(async (owner: ProjectSelection, session: SessionSummary): Promise<void> => {
     if (session.engine !== "claude-code") return deleteCoilConversation(owner, session);
-    try { await claudeCode.remove(owner.path, session); }
+    try { await claudeCode.remove(owner.path, session); countFeature("session.delete"); }
     catch (error) { toastError(error instanceof Error ? error.message : String(error)); }
   }, [deleteCoilConversation, claudeCode.remove]);
 
@@ -536,6 +540,8 @@ export default function App(): React.JSX.Element {
     shouldAutoScrollRef.current = true;
     try {
       await window.coilcoil.request({ type: "rewind_prompt", entryId: message.entryId, text, promptDocument, images, clientMessageId, restoreCode }, snapshot.runtimeId);
+      countFeature("chat.rewind");
+      if (restoreCode) countFeature("chat.rewind-code");
     } catch (caught) {
       dispatchConversationMessages({ type: "restore", state: previousConversationMessages });
       setTools(previousTools);
@@ -543,19 +549,7 @@ export default function App(): React.JSX.Element {
     }
   };
 
-  const approvePlan = async (planId: string, target: PlanExecutionTarget, agent?: string): Promise<PlanApprovalState> => {
-    if (!snapshot?.runtimeId) throw new Error("当前会话尚未准备好。");
-    const plan = await window.coilcoil.request<PlanApprovalState>({ type: "approve_plan", planId, target, agent }, snapshot.runtimeId);
-    setProjectState((current) => ({ ...current, planApproval: plan }));
-    return plan;
-  };
-
-  const rejectPlan = async (planId: string): Promise<PlanApprovalState> => {
-    if (!snapshot?.runtimeId) throw new Error("当前会话尚未准备好。");
-    const plan = await window.coilcoil.request<PlanApprovalState>({ type: "reject_plan", planId }, snapshot.runtimeId);
-    setProjectState((current) => ({ ...current, planApproval: plan }));
-    return plan;
-  };
+  const { approvePlan, rejectPlan } = usePlanReview(snapshot?.runtimeId, setProjectState);
 
   const submitPrompt = createPromptSubmissionHandler({
     project, pendingProjectPath, pendingAgentMode, draftRuntimeId: draftRuntime?.runtimeId, draftFast,
@@ -606,7 +600,7 @@ export default function App(): React.JSX.Element {
     return <SettingsDialog
       configuration={configuration} open onSaved={setConfiguration}
       runtimeId={snapshot?.runtimeId} cwd={project?.path} initialSection={settingsSection}
-      onReplayOnboarding={() => { setSettingsOpen(false); onboarding.replay(); }}
+      onReplayOnboarding={() => { countFeature("onboarding.replay"); setSettingsOpen(false); onboarding.replay(); }}
       onClose={() => { shouldAutoScrollRef.current = true; setSettingsOpen(false); }}
     />;
   }
@@ -625,7 +619,7 @@ export default function App(): React.JSX.Element {
         setSettingsOpen, setSettingsSection, setLeftOpen, beginResize,
         startNewConversation, startClaudeCodeConversation, startClaudeCodeSshConversation,
         claudeCodeAvailability: claudeCode.availability, claudeCodeSelection: claudeCode.selection,
-        resumeClaudeCode: () => { const selection = claudeCode.selection; if (selection) void claudeCode.open(selection.cwd, selection.session, selection.session ? undefined : selection.ssh); },
+        resumeClaudeCode: () => { const selection = claudeCode.selection; if (selection?.session) countFeature("claude.continue"); if (selection) void claudeCode.open(selection.cwd, selection.session, selection.session ? undefined : selection.ssh); },
         deactivateClaudeCode, openProject, removeProject, openConversation, openWorkspaceChief, openSessionTarget,
         archiveConversation, deleteConversation, deleteWorkspaceData, renameConversation,
         pinConversation, forkConversation, moveConversation, reorderProjects,

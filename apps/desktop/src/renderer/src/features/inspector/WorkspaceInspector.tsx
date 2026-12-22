@@ -1,5 +1,6 @@
 import { Bot, BrainCircuit, Files, GitBranch, Globe2, LoaderCircle, Terminal } from "lucide-react";
 import { useCallback } from "react";
+import type { FeatureId } from "@coilcoil/runtime-protocol/feature-catalog";
 import type { ProjectSnapshot, RuntimeConfiguration, SessionSnapshot } from "@coilcoil/runtime-protocol";
 import type { BrowserElementSelection } from "../../../../shared/desktop-api";
 import { BrowserPanel } from "../browser/BrowserPanel";
@@ -23,6 +24,10 @@ import {
   type InspectorTabDefinition,
   type InspectorTabId,
 } from "./useWorkspaceInspector";
+import { countFeature } from "../../featureUse";
+
+/** Panels that are one tab each. Terminals and web pages are counted where they are created. */
+const PANEL_FEATURES: Partial<Record<string, FeatureId>> = { files: "files.open", runtime: "runtime.open", git: "git.open" };
 
 const TERMINAL_ORDINALS = ["", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
 
@@ -47,9 +52,7 @@ export interface WorkspaceInspectorProps {
   snapshot?: SessionSnapshot;
   draftRuntime?: DraftRuntime;
   configuration?: RuntimeConfiguration;
-  onOpenFiles(): void;
   onOpenBrowser(): void;
-  onOpenRuntime(): void;
   onOpenTerminal(sessionId: string): void;
   onRebindTerminal(tabId: InspectorTabId, sessionId: string): void;
   onOpenFile: Parameters<typeof FilesPanel>[0]["onOpenFile"];
@@ -73,9 +76,7 @@ export function WorkspaceInspector({
   snapshot,
   draftRuntime,
   configuration,
-  onOpenFiles,
   onOpenBrowser,
-  onOpenRuntime,
   onOpenTerminal,
   onRebindTerminal,
   onOpenFile,
@@ -104,6 +105,12 @@ export function WorkspaceInspector({
     onEmpty: () => onCloseTab("browser"),
     onRestore: onOpenBrowser,
   });
+  /** A person choosing a panel; the app also opens some by itself, which does not come through here. */
+  const openPanel = (id: string): void => {
+    const feature = PANEL_FEATURES[id];
+    if (feature) countFeature(feature);
+    onOpenOption(id);
+  };
   const openTerminal = useCallback(async (): Promise<void> => {
     try {
       const opened = await openTerminalSession(projectState.cwd);
@@ -131,6 +138,7 @@ export function WorkspaceInspector({
   }, [onCloseTab, tabs]);
   /** 只有用户主动打开浏览器才补建首页，切换会话或收到空列表时不创建。 */
   const openBrowserPage = useCallback((): void => {
+    countFeature("browser.open");
     const opening = window.coilcoil.createBrowserTab(scopeId, undefined, !hasBrowser);
     if (hasBrowser) onSelectTab("browser");
     else onOpenBrowser();
@@ -142,6 +150,8 @@ export function WorkspaceInspector({
   const selectPaneTab = useCallback((id: string): void => {
     const pageId = browserTabIdFromPaneId(id);
     if (!pageId) {
+      const feature = PANEL_FEATURES[id];
+      if (feature) countFeature(feature);
       onSelectTab(id);
       return;
     }
@@ -201,7 +211,7 @@ export function WorkspaceInspector({
       onAddTab={(id) => {
         if (id === "terminal") void openTerminal();
         else if (id === "browser") openBrowserPage();
-        else onOpenOption(id);
+        else openPanel(id);
       }}
       emptyState={(
         <>
@@ -209,10 +219,10 @@ export function WorkspaceInspector({
           <strong>打开一个面板</strong>
           <p>选择文件、浏览器、运行时、Git 或终端，内容会按工作区独立保留。</p>
           <div className="inspector-empty-actions">
-            <button type="button" onClick={onOpenFiles}><Files size={14} />文件</button>
+            <button type="button" onClick={() => openPanel("files")}><Files size={14} />文件</button>
             <button type="button" onClick={openBrowserPage}><Globe2 size={14} />浏览器</button>
-            <button type="button" onClick={onOpenRuntime}><BrainCircuit size={14} />运行时</button>
-            <button type="button" onClick={() => onOpenOption("git")}><GitBranch size={14} />Git</button>
+            <button type="button" onClick={() => openPanel("runtime")}><BrainCircuit size={14} />运行时</button>
+            <button type="button" onClick={() => openPanel("git")}><GitBranch size={14} />Git</button>
             <button type="button" onClick={() => void openTerminal()}><Terminal size={14} />终端</button>
           </div>
         </>

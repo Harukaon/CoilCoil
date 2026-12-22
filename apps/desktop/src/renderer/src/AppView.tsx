@@ -31,6 +31,7 @@ import { ConversationPane } from "./features/conversation/ConversationPane";
 import type { MarkdownSessionTarget } from "./features/conversation/markdownFileLinks";
 import { MemoryWorkspace } from "./features/memory/MemoryWorkspace";
 import { SkillsWorkspace } from "./features/settings/SkillsWorkspace";
+import { SETTINGS_FEATURES } from "./features/settings/settingsFeatures";
 import { WorkspaceInspector } from "./features/inspector/WorkspaceInspector";
 import { useWorkspaceInspector } from "./features/inspector/useWorkspaceInspector";
 import type { DraftRuntime } from "./features/runtime/useDraftRuntime";
@@ -48,6 +49,7 @@ import { SshClaudeCodeDialog } from "./features/claude-code/SshClaudeCodeDialog"
 import { RemoteFilesPanel } from "./features/remote-files/RemoteFilesPanel";
 import { WindowDragBar } from "./ui/WindowDragBar";
 import { UsageDashboard } from "./features/usage/UsageDashboard";
+import { countFeature } from "./featureUse";
 
 type WorkspaceSurface = "conversation" | "skills" | "memory" | "usage";
 type ConversationProps = ComponentProps<typeof ConversationPane>;
@@ -199,7 +201,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
     scopeId: browserScopeId(snapshot, project?.path),
     openBrowser: inspector.openBrowserTab,
     openFile: inspector.openFilePath,
-    openSession: (target) => { void openSessionTarget(target); },
+    openSession: (target) => { countFeature("session.open"); void openSessionTarget(target); },
     reportError: toastError,
   });
 
@@ -233,8 +235,8 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
           return next;
         })}
         onShowMoreSessions={(path, limit) => setExpandedSessionLimits((current) => ({ ...current, [path]: limit }))}
-        onOpenWorkspaceChief={(owner) => { void openWorkspaceChief(owner); }}
-        onOpenConversation={(owner, session) => { void openConversation(owner, session); }}
+        onOpenWorkspaceChief={(owner) => { countFeature("chief.open"); void openWorkspaceChief(owner); }}
+        onOpenConversation={(owner, session) => { countFeature(session.engine === "claude-code" ? "claude.continue" : "session.open"); void openConversation(owner, session); }}
         onArchiveConversation={(owner, session) => { void archiveConversation(owner, session); }}
         onDeleteConversation={(owner, session) => { void deleteConversation(owner, session); }}
         onDeleteWorkspaceData={(owner) => { void deleteWorkspaceData(owner); }}
@@ -242,16 +244,16 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
         onPinConversation={(owner, session, pinned) => { void pinConversation(owner, session, pinned); }}
         onForkConversation={(owner, session) => { void forkConversation(owner, session); }}
         onMoveConversation={(owner, session, target) => { void moveConversation(owner, session, target); }}
-        onReorderProjects={reorderProjects}
+        onReorderProjects={(from, to) => { countFeature("workspace.reorder"); reorderProjects(from, to); }}
         onRestoreSessions={(owner, sessions) => setSessionsByProject((current) => ({ ...current, [owner.path]: sessions }))}
         skillsOpen={workspaceSurface === "skills"}
-        onOpenSkills={() => { deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("skills"); }}
+        onOpenSkills={() => { countFeature("skills.open"); deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("skills"); }}
         memoryOpen={workspaceSurface === "memory"}
-        onOpenMemory={() => { deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("memory"); }}
+        onOpenMemory={() => { countFeature("memory.open"); deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("memory"); }}
         usageOpen={workspaceSurface === "usage"}
-        onOpenUsage={() => { deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("usage"); }}
-        onOpenSettings={() => { setSettingsSection("models"); setSettingsOpen(true); }}
-        onRemoveProject={removeProject}
+        onOpenUsage={() => { countFeature("usage.open"); deactivateClaudeCode(); setModelMenuOpen(false); setWorkspaceSurface("usage"); }}
+        onOpenSettings={() => { countFeature(SETTINGS_FEATURES.models); setSettingsSection("models"); setSettingsOpen(true); }}
+        onRemoveProject={(owner) => { countFeature("workspace.remove"); removeProject(owner); }}
         onError={(message) => { if (message) toastError(message); }}
       />
       {sshProject ? <SshClaudeCodeDialog key={sshProject.path} open workspacePath={sshProject.path}
@@ -286,7 +288,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
                 title={sshFilesOpen ? "收起远程文件" : "远程文件"}
                 aria-label={sshFilesOpen ? "收起远程文件" : "展开远程文件"}
                 aria-pressed={sshFilesOpen}
-                onClick={() => setSshFilesOpen(!sshFilesOpen)}
+                onClick={() => { if (!sshFilesOpen) countFeature("sshfiles.open"); setSshFilesOpen(!sshFilesOpen); }}
               >
                 <FolderTree size={17} />
               </button>
@@ -359,6 +361,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
             onAgentModeChange={setPendingAgentMode}
             onOpenSettings={(section) => {
               setModelMenuOpen(false);
+              countFeature(SETTINGS_FEATURES[section ?? "models"]);
               setSettingsSection(section ?? "models");
               setSettingsOpen(true);
             }}
@@ -378,9 +381,7 @@ export function AppView({ controller }: { controller: AppViewController }): Reac
             snapshot={snapshot}
             draftRuntime={draftRuntime}
             configuration={configuration}
-            onOpenFiles={inspector.openFilesTab}
             onOpenBrowser={inspector.openBrowserTab}
-            onOpenRuntime={inspector.openRuntimeTab}
             onOpenTerminal={inspector.openTerminalTab}
             onRebindTerminal={inspector.rebindTerminalTab}
             onOpenFile={inspector.openFileTab}

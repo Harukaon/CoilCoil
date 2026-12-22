@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog } from "../../ui/dialog";
 import { toastError, toastSuccess } from "../../ui/toast";
 import { formatStorageBytes } from "./storageFormat";
+import { countFeature } from "../../featureUse";
 
 const PROGRESS_INTERVAL_MS = 1_000;
 
@@ -37,6 +38,7 @@ export function StorageSettings(): React.JSX.Element {
     setClearing(true);
     try {
       setCacheBytes(await window.coilcoil.clearBrowserCache());
+      countFeature("storage.clear-cache");
       toastSuccess("浏览器缓存已清理。");
     } catch (caught) {
       toastError(errorText(caught));
@@ -49,6 +51,7 @@ export function StorageSettings(): React.JSX.Element {
     setConfirming(false);
     try {
       setSessions(await window.coilcoil.request<SessionStorageStatus>({ type: "start_session_image_cleanup" }));
+      countFeature("storage.shrink-images");
     } catch (caught) {
       toastError(errorText(caught));
     }

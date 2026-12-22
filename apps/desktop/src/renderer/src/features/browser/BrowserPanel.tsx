@@ -9,6 +9,7 @@ import { BrowserDataMenu } from "./BrowserDataMenu";
 import { LivePageSurface } from "./LivePageSurface";
 import { watchBrowserViewport, watchRemoteFrames } from "./browserPanelVisibility";
 import { TextField } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 /**
  * 内置浏览器的页面区：地址栏 + 网页。
@@ -87,8 +88,14 @@ export function BrowserPanel({ active, scopeId, state, onState, onElementPicked 
   const zoomPercent = Math.round((state.zoom ?? 1) * 100);
   const zoomed = zoomPercent !== 100;
 
+  const zoomBy = (step: "in" | "out" | "reset"): void => {
+    countFeature("browser.zoom");
+    void apply(window.coilcoil.setBrowserZoom(scopeId, step));
+  };
+
   const submitAddress = (event: React.FormEvent): void => {
     event.preventDefault();
+    countFeature("browser.open");
     void apply(window.coilcoil.navigateBrowser(scopeId, address));
   };
 
@@ -103,6 +110,7 @@ export function BrowserPanel({ active, scopeId, state, onState, onElementPicked 
     setPicking(true);
     void window.coilcoil.pickBrowserElement(scopeId).then((selection) => {
       if (pickRequestRef.current !== request || !selection) return;
+      countFeature("browser.pick");
       onElementPicked(selection);
     }).catch((error: unknown) => {
       if (pickRequestRef.current === request) toastError(error instanceof Error ? error.message : String(error));
@@ -142,10 +150,10 @@ export function BrowserPanel({ active, scopeId, state, onState, onElementPicked 
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content className="browser-zoom-popover" side="bottom" align="end" sideOffset={6} collisionPadding={12}>
-              <button type="button" aria-label="缩小" disabled={zoomPercent <= 50} onClick={() => apply(window.coilcoil.setBrowserZoom(scopeId, "out"))}><Minus size={13} /></button>
+              <button type="button" aria-label="缩小" disabled={zoomPercent <= 50} onClick={() => zoomBy("out")}><Minus size={13} /></button>
               <strong>{zoomPercent}%</strong>
-              <button type="button" aria-label="放大" disabled={zoomPercent >= 300} onClick={() => apply(window.coilcoil.setBrowserZoom(scopeId, "in"))}><Plus size={13} /></button>
-              <button type="button" className="browser-zoom-reset" disabled={!zoomed} onClick={() => apply(window.coilcoil.setBrowserZoom(scopeId, "reset"))}>重置</button>
+              <button type="button" aria-label="放大" disabled={zoomPercent >= 300} onClick={() => zoomBy("in")}><Plus size={13} /></button>
+              <button type="button" className="browser-zoom-reset" disabled={!zoomed} onClick={() => zoomBy("reset")}>重置</button>
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
@@ -153,7 +161,7 @@ export function BrowserPanel({ active, scopeId, state, onState, onElementPicked 
         {remote ? null : <BrowserDataMenu />}
       </form>
       <div className={`browser-native-host ${remote ? "browser-remote-host" : ""}`} ref={hostRef}>
-        {!activeTab ? <div className="browser-empty"><Globe2 size={24} /><strong>打开内置浏览器</strong><button type="button" onClick={() => apply(window.coilcoil.createBrowserTab(scopeId))}>新建标签页</button></div> : null}
+        {!activeTab ? <div className="browser-empty"><Globe2 size={24} /><strong>打开内置浏览器</strong><button type="button" onClick={() => { countFeature("browser.open"); void apply(window.coilcoil.createBrowserTab(scopeId)); }}>新建标签页</button></div> : null}
         {/* 每张标签页都是离屏页面：面板里显示它的画面，用户直接在画面上点、打字，和
             Agent 用的是同一个页面。 */}
         {activeTab ? (

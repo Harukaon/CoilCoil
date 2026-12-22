@@ -2,6 +2,8 @@ import type { FormEvent } from "react";
 import type { AgentMode, ChatMessage, ModelOption, ProjectSelection, PromptDocument, PromptImage, RuntimeCommand, RuntimeConfiguration, SessionSnapshot, SessionSummary } from "@coilcoil/runtime-protocol";
 import { manualCompactionCommand } from "@coilcoil/runtime-protocol";
 import { titleFromPrompt } from "../workspaces/sessionList";
+import { promptFeatures } from "./promptFeatures";
+import { countFeature } from "../../featureUse";
 
 interface SubmissionState {
   project: ProjectSelection | null;
@@ -106,6 +108,10 @@ export function createPromptSubmissionHandler(state: SubmissionState, effects: S
       if (compaction) await effects.request({ type: "run_compaction_now", instructions: compaction.instructions }, target.runtimeId);
       else if (memoryCommand) await effects.request({ type: "run_memory_now" }, target.runtimeId);
       else await effects.request({ type: intent === "steer" ? "steer" : "prompt", text: prompt, promptDocument, images, clientMessageId }, target.runtimeId);
+      promptFeatures(prompt, {
+        created: createdSessionPath !== undefined, chief: target.session.role === "chief", images: images.length > 0,
+        unrestricted: state.pendingAgentMode === "unrestricted",
+      }).forEach(countFeature);
     } catch (caught) {
       if (fromComposer) effects.restoreSubmission(createdSessionPath ?? state.composerSessionKey, promptDocument ?? { version: 1, parts: [] }, images);
       if (stillSelected()) effects.reject(clientMessageId);

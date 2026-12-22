@@ -15,6 +15,7 @@ import { memoryMaxChars } from "./memoryState";
 import { MemoryWorkerSettings } from "./MemoryWorkerSettings";
 import "./memory.css";
 import { Checkbox, TextArea, TextField } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 function charCount(value: string): number {
   return Array.from(value).length;
@@ -179,6 +180,7 @@ export function MemoryWorkspace({
       noteRequest.current++;
       setSettings(next.settings);
       setDrafts({});
+      countFeature("memory.edit");
       toastSuccess("已保存。随手记由后台筛选，长期记忆更新将在新对话生效。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -191,6 +193,7 @@ export function MemoryWorkspace({
     setRunning(true);
     try {
       await window.coilcoil.request({ type: "run_memory_now" }, runtimeId);
+      countFeature("memory.run");
       toastSuccess("做梦 Agent 已在后台启动，筛选随手记和对话中的长期信息。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));

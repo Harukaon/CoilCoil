@@ -36,6 +36,7 @@ import {
   type UiFont,
 } from "../../theme";
 import { applyTerminalTheme, storedTerminalTheme, terminalPalette, TERMINAL_THEME_OPTIONS } from "../../terminalTheme";
+import { countFeature } from "../../featureUse";
 
 type AnyTone = ToneDefinition<LightTone | DarkTone>;
 
@@ -167,7 +168,7 @@ export function AppearanceSettings(): React.JSX.Element {
               type="button"
               role="radio"
               aria-checked={option.id === mode}
-              onClick={() => { applyTheme(option.id); setMode(option.id); }}
+              onClick={() => { countFeature("appearance.theme"); applyTheme(option.id); setMode(option.id); }}
             >
               {/* 「跟随系统」展示此刻系统实际会给出的那一套。 */}
               <ThemePreview tone={previewFor(resolveThemeMode(option.id))} surface={surface} />
@@ -184,14 +185,14 @@ export function AppearanceSettings(): React.JSX.Element {
         <h3>浅色色调</h3>
         <p className="appearance-hint">只影响浅色。暖纸是 Spark Agent 原本的取色，其余三档分别拟合自 VS Code Light Modern、GitHub Light、Catppuccin Latte。</p>
         <ToneGrid label="浅色色调" tones={LIGHT_TONES} active={lightToneId} surface={surface}
-          onPick={(id) => { applyLightTone(id); setLightToneId(id); }} />
+          onPick={(id) => { countFeature("appearance.theme"); applyLightTone(id); setLightToneId(id); }} />
       </section>
 
       <section className="appearance-section">
         <h3>暗色色调</h3>
         <p className="appearance-hint">只影响暗色。分别拟合自 VS Code Dark Modern、Tokyo Night、Catppuccin Mocha，外加 Spark Agent 自己的暖中性。</p>
         <ToneGrid label="暗色色调" tones={DARK_TONES} active={darkToneId} surface={surface}
-          onPick={(id) => { applyDarkTone(id); setDarkToneId(id); }} />
+          onPick={(id) => { countFeature("appearance.theme"); applyDarkTone(id); setDarkToneId(id); }} />
       </section>
 
       <section className="appearance-section">
@@ -202,7 +203,7 @@ export function AppearanceSettings(): React.JSX.Element {
             const { theme } = terminalPalette(option.id, resolveThemeMode(mode) === "dark");
             return <button key={option.id} className={`theme-card${option.id === terminalTheme ? " active" : ""}`}
               type="button" role="radio" aria-checked={option.id === terminalTheme}
-              onClick={() => { applyTerminalTheme(option.id); setTerminalTheme(option.id); }}>
+              onClick={() => { countFeature("appearance.terminal"); applyTerminalTheme(option.id); setTerminalTheme(option.id); }}>
               <span aria-hidden className="terminal-theme-preview" style={{ background: theme.background, color: theme.foreground }}>
                 <span>$ <span style={{ color: theme.green }}>claude</span></span>
                 <span><span style={{ color: theme.blue }}>src/</span> index.ts</span>
@@ -228,7 +229,7 @@ export function AppearanceSettings(): React.JSX.Element {
               type="button"
               role="radio"
               aria-checked={option.id === surface}
-              onClick={() => { applySurfaceStyle(option.id); setSurface(option.id); }}
+              onClick={() => { countFeature("appearance.effects"); applySurfaceStyle(option.id); setSurface(option.id); }}
             >
               <ThemePreview tone={activeTone} surface={option.id} />
               <span className="theme-card-copy">
@@ -244,7 +245,7 @@ export function AppearanceSettings(): React.JSX.Element {
         <h3>界面字体</h3>
         <p className="appearance-hint">只用系统自带的字体，不下载也不打包字体文件。中文始终落在苹方（衬线那一档落在宋体）。</p>
         <FontGrid label="界面字体" fonts={UI_FONTS} active={uiFontId}
-          onPick={(id) => { applyUiFont(id); setUiFontId(id); }} />
+          onPick={(id) => { countFeature("appearance.font"); applyUiFont(id); setUiFontId(id); }} />
       </section>
 
       <section className="appearance-section">
@@ -258,7 +259,7 @@ export function AppearanceSettings(): React.JSX.Element {
               type="button"
               role="radio"
               aria-checked={option.id === transparency}
-              onClick={() => { setTransparency(applyTransparencyMode(option.id)); }}
+              onClick={() => { countFeature("appearance.effects"); setTransparency(applyTransparencyMode(option.id)); }}
             >
               <span aria-hidden className={`opacity-preview transparency-preview ${option.id}`}>
                 <span className="opacity-preview-window" />
@@ -276,7 +277,7 @@ export function AppearanceSettings(): React.JSX.Element {
         <h3>代码字体</h3>
         <p className="appearance-hint">代码块、文件路径、命令输出这类要对齐的地方用它。终端要重新打开才会换过来。</p>
         <FontGrid label="代码字体" fonts={MONO_FONTS} active={monoFontId}
-          onPick={(id) => { applyMonoFont(id); setMonoFontId(id); }} />
+          onPick={(id) => { countFeature("appearance.font"); applyMonoFont(id); setMonoFontId(id); }} />
       </section>
     </div>
   );

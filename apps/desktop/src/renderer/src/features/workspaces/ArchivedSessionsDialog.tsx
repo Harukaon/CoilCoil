@@ -4,6 +4,7 @@ import type { ProjectSelection, SessionSummary } from "@coilcoil/runtime-protoco
 import { Modal } from "../../ui/dialog";
 import { filterArchivedSessionGroups, initialArchiveTarget, pendingArchiveTargets } from "./archiveSessions";
 import { TextField } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 function archivedTime(value: string | undefined): string {
   if (!value) return "";
@@ -95,6 +96,7 @@ export function ArchivedSessionsDialog({
       const sessions = await window.coilcoil.request<SessionSummary[]>({ type: "restore_session", cwd: project.path, sessionPath: session.path });
       setArchives((current) => ({ ...current, [project.path]: (current[project.path] ?? []).filter((item) => item.path !== session.path) }));
       onRestored(project, sessions);
+      countFeature("session.restore");
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -104,7 +106,7 @@ export function ArchivedSessionsDialog({
 
   return (
     <>
-      <button className="icon-button" type="button" aria-label="归档会话" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><ArchiveRestore size={15} strokeWidth={1.7} /></button>
+      <button className="icon-button" type="button" aria-label="归档会话" aria-haspopup="dialog" aria-expanded={open} onClick={() => { countFeature("session.archived-list"); setOpen(true); }}><ArchiveRestore size={15} strokeWidth={1.7} /></button>
       <Modal open={open} bare onClose={close}>
         <section className="archive-dialog" role="dialog" aria-modal="true" aria-labelledby="archive-dialog-title">
           <header>

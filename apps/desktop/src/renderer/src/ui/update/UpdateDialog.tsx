@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { UpdateAvailable } from "../../../../shared/desktop-api";
 import { Modal } from "../dialog";
 import { toastError } from "../toast";
+import { countFeature } from "../../featureUse";
 
 function displayVersion(version: string): string {
   return version.replace(/^\d+\.\d+\.\d+-/, "");
@@ -19,6 +20,7 @@ export function UpdateDialog(): React.JSX.Element | null {
 
   const download = useCallback(async (): Promise<void> => {
     if (!update) return;
+    countFeature("update.open");
     setOpening(true);
     try {
       await window.coilcoil.openExternal(update.url);

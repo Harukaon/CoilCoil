@@ -6,6 +6,7 @@ import { ConfirmDialog } from "../../ui/dialog";
 import { toastError, toastInfo, toastSuccess } from "../../ui/toast";
 import { rendererPlatform } from "../../platform";
 import { Checkbox } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 function profileKey(profile: ImportableProfile): string {
   return `${profile.browser}:${profile.id}`;
@@ -90,6 +91,7 @@ export function BrowserDataMenu(): React.JSX.Element | null {
         // The unreadable count is worth surfacing: it is the difference between
         // "everything came over" and "your one important site did not".
         const failed = summary.failed + summary.unreadable;
+        countFeature("browser.import-login");
         toastSuccess(
           `已导入 ${summary.imported} 条 Cookie，覆盖 ${summary.hosts} 个网站`
           + (summary.passwords > 0 ? `，另存 ${summary.passwords} 个密码` : "")
@@ -115,6 +117,7 @@ export function BrowserDataMenu(): React.JSX.Element | null {
     setBusy("clear");
     try {
       setStats(await window.coilcoil.clearBrowserData());
+      countFeature("browser.clear-data");
       toastSuccess("内置浏览器已退出所有登录，缓存和已保存的密码也一并清空。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));

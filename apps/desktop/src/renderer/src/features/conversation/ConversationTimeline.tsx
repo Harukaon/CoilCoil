@@ -50,6 +50,7 @@ import { compactionMarkDetail, compactionMarkLabel, compactionSummaryPreview, ty
 import { TERMINAL_NOTIFICATION_TYPE } from "./terminalNotice";
 import { WORKSPACE_SESSION_NOTIFICATION_TYPE } from "./sessionNotice";
 import { checkpointRewindDescription } from "./checkpointRewind";
+import { countFeature } from "../../featureUse";
 
 export type TimelineItem =
   | { kind: "message"; order: number; message: ChatMessage }
@@ -150,7 +151,7 @@ function MarkdownWebLink({
       <ContextMenu.Portal>
         <ContextMenu.Content className="conversation-context-menu" collisionPadding={8}>
           <ContextMenu.Item className="conversation-context-item" onSelect={() => { void copyText(url, "链接地址"); }}><Copy size={13} /><span>复制链接地址</span></ContextMenu.Item>
-          <ContextMenu.Item className="conversation-context-item" onSelect={() => { void window.coilcoil.openExternal(url); }}><ExternalLink size={13} /><span>在浏览器中打开</span></ContextMenu.Item>
+          <ContextMenu.Item className="conversation-context-item" onSelect={() => { countFeature("chat.open-link"); void window.coilcoil.openExternal(url); }}><ExternalLink size={13} /><span>在浏览器中打开</span></ContextMenu.Item>
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
@@ -219,10 +220,10 @@ function MarkdownSessionLink({
       <ContextMenu.Portal>
         <ContextMenu.Content className="conversation-context-menu" collisionPadding={8}>
           {session.path ? (
-            <ContextMenu.Item className="conversation-context-item" onSelect={() => { void copyText(session.path!, "会话路径"); }}><Copy size={13} /><span>复制会话路径</span></ContextMenu.Item>
+            <ContextMenu.Item className="conversation-context-item" onSelect={() => { countFeature("session.copy-ref"); void copyText(session.path!, "会话路径"); }}><Copy size={13} /><span>复制会话路径</span></ContextMenu.Item>
           ) : null}
           {session.id ? (
-            <ContextMenu.Item className="conversation-context-item" onSelect={() => { void copyText(session.id!, "会话 ID"); }}><Copy size={13} /><span>复制会话 ID</span></ContextMenu.Item>
+            <ContextMenu.Item className="conversation-context-item" onSelect={() => { countFeature("session.copy-ref"); void copyText(session.id!, "会话 ID"); }}><Copy size={13} /><span>复制会话 ID</span></ContextMenu.Item>
           ) : null}
         </ContextMenu.Content>
       </ContextMenu.Portal>
@@ -650,6 +651,7 @@ export function AgentTurnView({
     if (!text) return;
     try {
       await window.coilcoil.copyText(text);
+      countFeature("chat.copy");
       setCopied(true);
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
       copiedTimer.current = setTimeout(() => setCopied(false), 1500);

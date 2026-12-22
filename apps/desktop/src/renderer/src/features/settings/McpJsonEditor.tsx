@@ -5,6 +5,7 @@ import { validateMcpJsonText } from "@coilcoil/runtime-protocol";
 import { toastError, toastSuccess } from "../../ui/toast";
 import { TextArea } from "../../ui/form";
 import type { McpJsonCompletion } from "./mcpJsonCompletions";
+import { countFeature } from "../../featureUse";
 
 export function McpJsonEditor({
   open,
@@ -96,6 +97,7 @@ export function McpJsonEditor({
         cwd,
       }, runtimeId);
       onSaved(snapshot);
+      countFeature("mcp.json");
       toastSuccess("已保存 mcp.json");
       onClose();
     } catch (caught) {

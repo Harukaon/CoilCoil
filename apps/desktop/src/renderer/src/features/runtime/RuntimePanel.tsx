@@ -31,6 +31,7 @@ import {
   type McpVisibilityOverrides,
 } from "./mcpPolicy";
 import { Checkbox, TextArea } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 const kindLabel: Record<RuntimeSummaryEvent["kind"], string> = {
   compaction: "上下文压缩",
@@ -185,6 +186,7 @@ export function RuntimePanel({
   const saveSystemPrompt = async (): Promise<void> => {
     const result = await request<RuntimeInspectionSnapshot>("system-prompt", { type: "set_session_system_prompt", prompt: promptDraft });
     if (!result) return;
+    countFeature("runtime.system-prompt");
     setEditingPrompt(false);
     setPromptOpen(false);
     toastSuccess("当前会话的 System Prompt 已更新");
@@ -193,6 +195,7 @@ export function RuntimePanel({
   const restoreSystemPrompt = async (): Promise<void> => {
     const result = await request<RuntimeInspectionSnapshot>("system-prompt", { type: "set_session_system_prompt" });
     if (!result) return;
+    countFeature("runtime.system-prompt");
     setEditingPrompt(false);
     setPromptOpen(false);
     toastSuccess("已恢复当前会话的默认 System Prompt");
@@ -206,6 +209,7 @@ export function RuntimePanel({
         input: { model: namingModel.trim() },
       });
       if (!result) return;
+      countFeature("runtime.naming-model");
       setNamingModel(result.model);
       toastSuccess(result.model ? `会话命名将使用 ${result.model}` : "会话命名已改回跟随会话当前模型");
     } finally {
@@ -221,6 +225,7 @@ export function RuntimePanel({
         input: { model: summaryModel.trim(), maxConsecutiveCleanups },
       });
       if (!result) return;
+      countFeature("runtime.summary-model");
       setSummaryModel(result.model);
       toastSuccess(result.unavailable
         ? `设置已保存。${result.model} 当前不可用，暂时使用会话模型总结。`
@@ -231,6 +236,7 @@ export function RuntimePanel({
   };
 
   const setSkillEnabled = async (filePath: string, enabled: boolean): Promise<void> => {
+    countFeature("runtime.session-skill");
     await request(`skill:${filePath}`, { type: "set_session_skill_enabled", filePath, enabled });
   };
 
@@ -241,6 +247,7 @@ export function RuntimePanel({
     setBusyAction(action);
     try {
       await window.coilcoil.request<RuntimeConfiguration>({ type: "set_tool_purpose_audit_enabled", enabled }, runtimeId);
+      countFeature("runtime.tool-purpose");
       toastSuccess(enabled ? "已开启工具调用意图记录。" : "已关闭工具调用意图强制校验。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -277,6 +284,7 @@ export function RuntimePanel({
           }, runtimeId).catch(() => undefined);
         }
       }
+      countFeature("runtime.session-mcp");
       toastSuccess(next === "visible" ? `${server.name} 已展示给 Agent` : `${server.name} 已对 Agent 停用`);
     } catch (caught) {
       setMcpOverrides((current) => {
@@ -313,6 +321,7 @@ export function RuntimePanel({
             type="button"
             title="三个进程的运行日志都写在这里，出问题时把它发给开发者"
             onClick={() => {
+              countFeature("runtime.logs");
               diagnostics.flush();
               void window.coilcoil.revealDiagnostics().catch((caught) => {
                 toastError(caught instanceof Error ? caught.message : String(caught));
@@ -354,7 +363,7 @@ export function RuntimePanel({
 
       <CacheSection value={inspection?.cacheDiagnostics} settings={inspection?.cacheSettings} notices={inspection?.cacheNotices} runtimeId={runtimeId} active={active && !draftRuntime} />
 
-      <button className="runtime-entry-card" type="button" onClick={() => setPromptOpen(true)}>
+      <button className="runtime-entry-card" type="button" onClick={() => { countFeature("runtime.system-prompt"); setPromptOpen(true); }}>
         <span><BrainCircuit size={14} /><strong>系统提示词</strong></span>
         <small>{inspection?.systemPromptOverride ? "当前会话已修改" : inspection?.estimates.systemPrompt ? `${tokenNumber(inspection.estimates.systemPrompt)} Token` : "等待捕获"}</small>
       </button>
@@ -546,7 +555,7 @@ export function RuntimePanel({
           </dl>
           {inspection.memory.processedSessions.length ? <div className="runtime-summary-files"><strong>已整理会话</strong>{inspection.memory.processedSessions.map((path) => <code key={path} title={path}>{path.split(/[\\/]/).at(-1) || path}</code>)}</div> : null}
           {inspection.memory.content ? <pre className="runtime-memory-content">{inspection.memory.content}</pre> : null}
-          <div className="runtime-actions"><button className="primary" type="button" disabled={!runtimeId || inspection.memory.state === "running" || busyAction === "memory"} onClick={() => { void request("memory", { type: "run_memory_now" }); }}><RefreshCw className={inspection.memory.state === "running" ? "spin" : ""} size={12} />立即整理</button></div>
+          <div className="runtime-actions"><button className="primary" type="button" disabled={!runtimeId || inspection.memory.state === "running" || busyAction === "memory"} onClick={() => { countFeature("memory.run"); void request("memory", { type: "run_memory_now" }); }}><RefreshCw className={inspection.memory.state === "running" ? "spin" : ""} size={12} />立即整理</button></div>
         </div> : <p className="runtime-muted">Memory 扩展正在初始化。输入 <code>/memory</code> 或点击这里后，运行状态会实时显示。</p>}
       </RuntimeSection>
 

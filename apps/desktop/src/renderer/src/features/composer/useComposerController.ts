@@ -28,6 +28,7 @@ import {
 } from "./promptDocument";
 import type { PromptEditorHandle } from "./PromptEditor";
 import { loadDraft, saveDraft } from "./draftStorage";
+import { countFeature } from "../../featureUse";
 
 const DRAFT_SAVE_DELAY_MS = 300;
 
@@ -288,6 +289,7 @@ export function useComposerController({
         thinkingLevel: runtimeId ? (sessionThinkingLevel ?? configuration.thinkingLevel) : configuration.thinkingLevel,
       }, runtimeId);
       onConfigurationChange(next);
+      countFeature("chat.model");
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -312,6 +314,7 @@ export function useComposerController({
         contextWindow,
       }, runtimeId);
       onConfigurationChange(next);
+      countFeature("chat.model");
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -321,11 +324,15 @@ export function useComposerController({
 
   const setFast = useCallback(async (enabled: boolean): Promise<void> => {
     if (modelChanging) return;
-    if (!runtimeId) return onDraftFastChange?.(enabled);
+    if (!runtimeId) {
+      countFeature("chat.fast");
+      return onDraftFastChange?.(enabled);
+    }
     setModelChanging(true);
     onError(undefined);
     try {
       await window.coilcoil.request({ type: "set_session_fast", enabled }, runtimeId);
+      countFeature("chat.fast");
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {

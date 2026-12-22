@@ -9,6 +9,7 @@ import { Select } from "../../ui/Select";
 import { toastError } from "../../ui/toast";
 import { RuntimeSection } from "./RuntimeSection";
 import { tokenNumber } from "./runtimePresentation";
+import { countFeature } from "../../featureUse";
 
 const reasons: Record<string, string> = {
   cold_start: "首次建立缓存", hit: "正常复用", uncached: "本次无缓存读写", model_changed: "模型变化",
@@ -58,6 +59,7 @@ function WarmingSettings({ settings, notices, runtimeId, active }: {
     setSaving(true);
     try {
       await window.coilcoil.request<RuntimeInspectionSnapshot>({ type: "set_session_cache_settings", patch }, runtimeId);
+      countFeature("runtime.cache");
     } catch (error) {
       toastError(error instanceof Error ? error.message : String(error));
     } finally {

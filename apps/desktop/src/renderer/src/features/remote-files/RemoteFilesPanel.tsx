@@ -12,6 +12,7 @@ import { RemoteDirectory, type RemoteFileTreeActions } from "./RemoteFileTree";
 import { clearFinishedTransfers, dismissTransfer, recordTransfer, useRemoteTransfers, useTransferFinished } from "./remoteTransfers";
 import { useRemoteFileTree } from "./useRemoteFileTree";
 import "./remote-files.css";
+import { countFeature } from "../../featureUse";
 
 interface PendingUpload { remoteDir: string; localPaths: string[]; names: string[] }
 
@@ -57,7 +58,10 @@ export function RemoteFilesPanel({ target, open, onClose }: { target: ClaudeCode
     try {
       const result = await window.coilcoil.uploadSshPaths({ hostAlias: target.hostAlias, remoteDir, localPaths, overwrite });
       if (result.status === "conflict") setConflict({ remoteDir, localPaths, names: result.names });
-      else recordTransfer(result.transfer);
+      else {
+        countFeature("sshfiles.upload");
+        recordTransfer(result.transfer);
+      }
     } catch (error) { report(error); }
   }, [target.hostAlias]);
 
@@ -68,7 +72,7 @@ export function RemoteFilesPanel({ target, open, onClose }: { target: ClaudeCode
       void window.coilcoil.pickSshUploadPaths(kind).then((paths) => upload(directory, paths)).catch(report);
     },
     download: (entry: SshFileEntry) => {
-      void window.coilcoil.downloadSshPath(target.hostAlias, entry.path).then((transfer) => { if (transfer) recordTransfer(transfer); }).catch(report);
+      void window.coilcoil.downloadSshPath(target.hostAlias, entry.path).then((transfer) => { if (!transfer) return; countFeature("sshfiles.download"); recordTransfer(transfer); }).catch(report);
     },
     copy: (text: string) => { void window.coilcoil.copyText(text).catch(report); },
   }), [target.hostAlias, tree.refresh, tree.toggle, upload]);

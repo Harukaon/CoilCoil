@@ -7,6 +7,7 @@ import { WindowDragBar } from "../../ui/WindowDragBar";
 import { UsageActivityHeatmap, UsageBreakdown, UsageTokenComposition, UsageTrendChart } from "./UsageCharts";
 import { localDateKey, projectName, usageCompact, usageInteger, usageMoney, usagePercent, usageRange, usageSourceLabel, usageSources } from "./usageFormat";
 import "./usage-dashboard.css";
+import { countFeature } from "../../featureUse";
 
 const EMPTY_SUMMARY: UsageSummary = { requests: 0, sessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, costUSD: 0, reportedCostUSD: 0, estimatedCostUSD: 0, unknownCostRequests: 0, cacheHitRate: 0 };
 const PRESETS = [{ value: "today", label: "今天" }, { value: "7d", label: "近 7 天" }, { value: "30d", label: "近 30 天" }, { value: "90d", label: "近 90 天" }, { value: "all", label: "全部" }, { value: "custom", label: "自定义" }];
@@ -70,7 +71,7 @@ export function UsageDashboard({ onBack }: { onBack?(): void }): React.JSX.Eleme
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
-    const timer = window.setTimeout(() => { setDebouncedSearch(search.trim()); setPage(1); }, 250);
+    const timer = window.setTimeout(() => { if (search.trim()) countFeature("usage.filter"); setDebouncedSearch(search.trim()); setPage(1); }, 250);
     return () => window.clearTimeout(timer);
   }, [search]);
   useEffect(() => {
@@ -102,10 +103,11 @@ export function UsageDashboard({ onBack }: { onBack?(): void }): React.JSX.Eleme
       if (mounted.current) setError(caught instanceof Error ? caught.message : String(caught));
     }).finally(() => { refreshInFlight.current = false; if (mounted.current) setRefreshing(false); });
   };
-  const setFilter = (setter: (value: string) => void) => (value: string) => { setter(value); setPage(1); };
-  const setRange = (value: string) => { setPreset(value); setPage(1); };
+  const setFilter = (setter: (value: string) => void) => (value: string) => { countFeature("usage.filter"); setter(value); setPage(1); };
+  const setRange = (value: string) => { countFeature("usage.filter"); setPreset(value); setPage(1); };
   const changeScope = (next: "machine" | "coil") => {
     if (scope === next) return;
+    countFeature("usage.filter");
     setScope(next); setSource(""); setProvider(""); setModel(""); setProject(""); setSearch(""); setDebouncedSearch(""); setPage(1); setExpanded(undefined); setSnapshot(undefined); setLoading(true); setError(undefined);
   };
   const summary = snapshot?.summary ?? EMPTY_SUMMARY;
@@ -122,13 +124,13 @@ export function UsageDashboard({ onBack }: { onBack?(): void }): React.JSX.Eleme
     setAddingRoot(true); setRootError(undefined);
     try {
       const path = await window.coilcoil.pickDirectory({ title: `添加 ${usageSourceLabel(rootSource)} 日志目录` });
-      if (path) { await window.coilcoil.addUsageStatisticsRoot(path, rootSource); setRefreshKey((value) => value + 1); }
+      if (path) { await window.coilcoil.addUsageStatisticsRoot(path, rootSource); countFeature("usage.sources"); setRefreshKey((value) => value + 1); }
     } catch (caught) { setRootError(caught instanceof Error ? caught.message : String(caught)); }
     finally { setAddingRoot(false); }
   };
   const removeRoot = async (idOrPath: string) => {
     setRootError(undefined);
-    try { await window.coilcoil.removeUsageStatisticsRoot(idOrPath); setRefreshKey((value) => value + 1); }
+    try { await window.coilcoil.removeUsageStatisticsRoot(idOrPath); countFeature("usage.sources"); setRefreshKey((value) => value + 1); }
     catch (caught) { setRootError(caught instanceof Error ? caught.message : String(caught)); }
   };
 

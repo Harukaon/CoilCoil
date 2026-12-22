@@ -1,6 +1,7 @@
 import { fileManagerLabel } from "../../../../shared/platform-labels";
 import { toastError, toastSuccess } from "../../ui/toast";
 import { rendererPlatform } from "../../platform";
+import { countFeature } from "../../featureUse";
 
 /** "在访达中显示" on macOS, and the matching wording elsewhere. */
 export function revealLabel(): string {
@@ -25,12 +26,14 @@ export async function copyText(value: string, what: string): Promise<void> {
 }
 
 export async function copyPath(path: string): Promise<void> {
+  countFeature("files.locate");
   return copyText(path, "路径");
 }
 
 /** Show a file or folder in the operating system's file manager. */
 export function revealPath(path: string): void {
   if (!path) return;
+  countFeature("files.locate");
   void window.coilcoil.revealPath(path).catch((caught: unknown) => {
     toastError(caught instanceof Error ? caught.message : String(caught));
   });

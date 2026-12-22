@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
 
 import { carriesPaths, droppedPaths } from "../features/composer/pathInsert";
+import { countFeature } from "../featureUse";
 
 function stillInsideTarget(event: ReactDragEvent<HTMLElement>): boolean {
   const related = event.relatedTarget;
@@ -79,7 +80,9 @@ export function useFilePathDrop({
     setActive(false);
     try {
       const paths = droppedPaths(event.dataTransfer);
-      if (paths.length) onInsertPaths(paths);
+      if (!paths.length) return;
+      onInsertPaths(paths);
+      countFeature("chat.path");
     } catch {
       onError("无法插入拖入的路径。请重新拖动一次。");
     }

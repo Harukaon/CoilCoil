@@ -9,6 +9,7 @@ import type { FileTabOptions } from "../inspector/useWorkspaceInspector";
 import type { FileEditor } from "./fileEditing";
 import { previewFileNode, removeTreeNode, replaceDirectoryChildren } from "./filePaths";
 import { useFilePanelSplit } from "./useFilePanelSplit";
+import { countFeature } from "../../featureUse";
 
 interface PreviewSelection {
   node: FileNode;
@@ -182,8 +183,8 @@ export function FilesPanel({ project, runtimeId, activeFilePath, editor, forceTe
           root={project.cwd}
           selectedPath={selection?.node.path}
           onLoad={loadDirectory}
-          onOpen={(node, newTab) => onOpenFile(node, { newTab })}
-          onOpenAsText={(node) => onOpenFile(node, { forceText: true })}
+          onOpen={(node, newTab) => { countFeature("files.preview"); onOpenFile(node, { newTab }); }}
+          onOpenAsText={(node) => { countFeature("files.preview"); onOpenFile(node, { forceText: true }); }}
           onTrashed={removeNode}
         />
       </aside>

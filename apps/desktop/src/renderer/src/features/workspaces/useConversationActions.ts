@@ -10,6 +10,7 @@ import type { SessionActivityState } from "./sessionActivity";
 import { nextSelectionAfterArchive } from "./sessionList";
 import { saveMountedProjects, syncMountedProjects } from "../../appState";
 import { toastError } from "../../ui/toast";
+import { countFeature } from "../../featureUse";
 
 /**
  * The conversation-level commands the sidebar issues: archive, rename, pin,
@@ -139,6 +140,7 @@ export function useConversationActions({
 
     try {
       const next = await window.coilcoil.request<SessionSummary[]>({ type: "archive_session", cwd: owner.path, sessionPath: session.path });
+      countFeature("session.archive");
       setSessionsByProject((current) => ({ ...current, [owner.path]: next }));
     } catch (caught) {
       setSessionsByProject((current) => ({ ...current, [owner.path]: previous }));
@@ -171,6 +173,7 @@ export function useConversationActions({
 
     try {
       const next = await window.coilcoil.request<SessionSummary[]>({ type: "delete_session", cwd: owner.path, sessionPath: session.path });
+      countFeature("session.delete");
       setSessionsByProject((current) => ({ ...current, [owner.path]: next }));
     } catch (caught) {
       setSessionsByProject((current) => ({ ...current, [owner.path]: previous }));
@@ -199,6 +202,7 @@ export function useConversationActions({
     }
     try {
       await window.coilcoil.request<{ deleted: number }>({ type: "delete_workspace_sessions", cwd: target.path });
+      countFeature("workspace.delete-data");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -206,12 +210,14 @@ export function useConversationActions({
 
   const renameConversation = async (owner: ProjectSelection, session: SessionSummary, name: string): Promise<void> => {
     const next = await window.coilcoil.request<SessionSummary[]>({ type: "rename_session", cwd: owner.path, sessionPath: session.path, name });
+    countFeature("session.rename");
     setSessionsByProject((current) => ({ ...current, [owner.path]: next }));
   };
 
   const pinConversation = async (owner: ProjectSelection, session: SessionSummary, pinned: boolean): Promise<void> => {
     try {
       const next = await window.coilcoil.request<SessionSummary[]>({ type: "pin_session", cwd: owner.path, sessionPath: session.path, pinned });
+      countFeature("session.pin");
       setSessionsByProject((current) => ({ ...current, [owner.path]: next }));
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -229,6 +235,7 @@ export function useConversationActions({
         cwd: owner.path,
         sessionPath: session.path,
       });
+      countFeature("session.fork");
       setSessionsByProject((current) => ({ ...current, [owner.path]: result.sessions }));
       await openConversation(owner, result.session);
     } catch (caught) {
@@ -248,6 +255,7 @@ export function useConversationActions({
         sessionPath: session.path,
         targetCwd: target.path,
       });
+      countFeature("session.move");
       // The conversation belongs to another project now, so everything cached
       // against the old workspace is stale: the snapshot carries the previous
       // cwd and file tree, and the runtime that produced it has been released.

@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { FeatureId } from "@coilcoil/runtime-protocol/feature-catalog";
 import type { GitAction, GitBranch, GitCommitFile, GitDiff, GitLog, GitRepository, GitStatus } from "@coilcoil/runtime-protocol";
+import { countFeature } from "../../featureUse";
 
 /** 面板开着时隔多久重新问一次 git：Agent、终端、别的编辑器随时在改工作区。 */
 const REFRESH_INTERVAL_MS = 4000;
 
 export type GitBusy = "stage" | "unstage" | "discard" | "stage_all" | "unstage_all" | "discard_all" | "commit" | "push" | "pull" | "checkout" | "create_branch";
+
+const GIT_FEATURES: Record<GitBusy, FeatureId> = {
+  stage: "git.stage", unstage: "git.stage", stage_all: "git.stage", unstage_all: "git.stage",
+  discard: "git.discard", discard_all: "git.discard", commit: "git.commit", push: "git.sync", pull: "git.sync",
+  checkout: "git.branch", create_branch: "git.branch",
+};
 
 type ReadAction = "status" | "diff" | "branches" | "log" | "commit_files" | "commit_diff" | "repositories";
 
@@ -91,6 +99,7 @@ export function useGit(cwd: string | undefined, active: boolean): {
     setBusy(action.op);
     try {
       const next = await request<GitStatus>(target, action);
+      countFeature(GIT_FEATURES[action.op]);
       if (cwdRef.current === target) {
         apply(next);
         setError(undefined);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ComputerUsePermission, ComputerUseState } from "../../../../shared/desktop-api";
 import { toastError } from "../../ui/toast";
+import { countFeature } from "../../featureUse";
 
 const REFRESH_INTERVAL_MS = 2_000;
 
@@ -30,6 +31,7 @@ export function ComputerUseSettings(): React.JSX.Element {
     setSaving(true);
     try {
       setState(await window.coilcoil.setComputerUseEnabled(!state.enabled));
+      countFeature("computer.toggle");
     } catch (caught) {
       toastError(errorText(caught));
     } finally {

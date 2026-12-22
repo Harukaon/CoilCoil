@@ -8,6 +8,7 @@ import { toastError } from "../../ui/toast";
 import { rendererPlatform } from "../../platform";
 import { quotePath, COILCOIL_PATH_TYPE } from "../composer/pathInsert";
 import { absoluteProjectPath, filePreviewHint, relativeProjectPath, wantsNewFileTab } from "./filePaths";
+import { countFeature } from "../../featureUse";
 
 function FileContextMenu({ node, root, onOpenAsText, onTrashed }: {
   node: FileNode;
@@ -18,6 +19,7 @@ function FileContextMenu({ node, root, onOpenAsText, onTrashed }: {
   const copy = async (value: string): Promise<void> => {
     try {
       await window.coilcoil.copyText(value);
+      countFeature("files.locate");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -25,7 +27,10 @@ function FileContextMenu({ node, root, onOpenAsText, onTrashed }: {
   const run = async (action: "reveal" | "trash"): Promise<void> => {
     try {
       const result = await window.coilcoil.performProjectFileAction({ root, path: node.path, action });
-      if (result.trashed) onTrashed(node.path);
+      if (action === "reveal") countFeature("files.locate");
+      if (!result.trashed) return;
+      countFeature("files.trash");
+      onTrashed(node.path);
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
     }

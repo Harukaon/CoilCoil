@@ -10,6 +10,7 @@ import { GitHistory } from "./GitHistory";
 import { listRepositories, useGit } from "./useGit";
 import "./git.css";
 import { TextArea, TextField } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 function BranchMenu({ current, load, onCheckout, onCreate, disabled }: {
   current?: string;
@@ -153,6 +154,10 @@ export function GitPanel({ cwd, active }: { cwd?: string; active: boolean }): Re
     | { kind: "change"; path: string; staged: boolean }
     | { kind: "commit"; commit: GitCommit; file: GitCommitFile }
   >();
+  const showDiff = (next: NonNullable<typeof view>): void => {
+    countFeature("git.diff");
+    setView(next);
+  };
   const [message, setMessage] = useState("");
   const files = git.status?.files ?? [];
   const staged = files.filter((file) => file.staged);
@@ -282,7 +287,7 @@ export function GitPanel({ cwd, active }: { cwd?: string; active: boolean }): Re
             stateOf={(file) => file.staged!}
             actions={<button className="git-icon-button" type="button" aria-label="全部取消暂存" disabled={busy} onClick={() => { void git.run({ op: "unstage_all" }); }}><Minus size={13} /></button>}
             row={(file, state) => (
-              <FileRow key={`staged:${file.path}`} file={file} state={state} onOpen={() => setView({ kind: "change", path: file.path, staged: true })} actions={(
+              <FileRow key={`staged:${file.path}`} file={file} state={state} onOpen={() => showDiff({ kind: "change", path: file.path, staged: true })} actions={(
                 <button className="git-icon-button" type="button" aria-label={`取消暂存 ${file.path}`} disabled={busy} onClick={() => { void git.run({ op: "unstage", paths: [file.path] }); }}><Minus size={13} /></button>
               )} />
             )}
@@ -317,7 +322,7 @@ export function GitPanel({ cwd, active }: { cwd?: string; active: boolean }): Re
               </>
             )}
             row={(file, state) => (
-              <FileRow key={`unstaged:${file.path}`} file={file} state={state} onOpen={file.path.endsWith("/") ? undefined : () => setView({ kind: "change", path: file.path, staged: false })} actions={(
+              <FileRow key={`unstaged:${file.path}`} file={file} state={state} onOpen={file.path.endsWith("/") ? undefined : () => showDiff({ kind: "change", path: file.path, staged: false })} actions={(
                 <>
                   <button className="git-icon-button" type="button" aria-label={`丢弃 ${file.path}`} disabled={busy} onClick={() => setConfirm({
                     title: "丢弃改动？",
@@ -333,7 +338,7 @@ export function GitPanel({ cwd, active }: { cwd?: string; active: boolean }): Re
           />
         ) : null}
 
-        <GitHistory status={status} log={git.log} commitFiles={git.commitFiles} onOpenFile={(commit, file) => setView({ kind: "commit", commit, file })} />
+        <GitHistory status={status} log={git.log} commitFiles={git.commitFiles} onOpenFile={(commit, file) => showDiff({ kind: "commit", commit, file })} />
       </div>
 
       <ConfirmDialog

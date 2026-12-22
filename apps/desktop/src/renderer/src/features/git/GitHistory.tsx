@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GitCommit, GitCommitFile, GitCommitRef, GitLog, GitStatus } from "@coilcoil/runtime-protocol";
 import { FileRow } from "./GitFileRow";
 import { buildGraph, graphShape, GRAPH_ROW_HEIGHT, placeholderShape, refColors, type GraphShape } from "./gitGraph";
+import { countFeature } from "../../featureUse";
 
 const PAGE_SIZE = 50;
 const OPEN_KEY = "coilcoil.git.historyOpen";
@@ -125,6 +126,7 @@ export function GitHistory({ status, log, commitFiles, onOpenFile }: {
   const colors = useMemo(() => refColors(history ?? {}), [history]);
 
   const toggleCommit = useCallback((hash: string): void => {
+    if (!expanded.has(hash)) countFeature("git.history");
     setExpanded((current) => {
       const next = new Set(current);
       if (next.has(hash)) next.delete(hash);
@@ -137,9 +139,10 @@ export function GitHistory({ status, log, commitFiles, onOpenFile }: {
         (caught: unknown) => setFiles((current) => ({ ...current, [hash]: caught instanceof Error ? caught.message : String(caught) })),
       );
     }
-  }, [commitFiles, files]);
+  }, [commitFiles, expanded, files]);
 
   const toggleOpen = (): void => {
+    if (!open) countFeature("git.history");
     setOpen((value) => {
       writeFlag(OPEN_KEY, !value);
       return !value;

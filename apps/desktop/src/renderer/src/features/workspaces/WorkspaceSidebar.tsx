@@ -44,6 +44,7 @@ import { TextField } from "../../ui/form";
 import type { ClaudeCodeAvailability, ClaudeCodeSession } from "../../../../shared/claude-code";
 import { NewConversationMenu } from "../claude-code/NewConversationMenu";
 import { toastError } from "../../ui/toast";
+import { countFeature } from "../../featureUse";
 
 function SessionEngineIcon({ session }: { session: SessionSummary }): React.JSX.Element | null {
   if (session.engine !== "claude-code") return null;
@@ -115,8 +116,8 @@ function ConversationListControls({ hiddenCount, expandedBy, onShowMore, onColla
  */
 function ConversationCopyItems({ session }: { session: SessionSummary }): React.JSX.Element {
   return <>
-    <ContextMenu.Item className="conversation-context-item" onSelect={() => { void copyText(session.path, "会话路径"); }}><Copy size={13} /><span>复制会话路径</span></ContextMenu.Item>
-    <ContextMenu.Item className="conversation-context-item" onSelect={() => { void copyText(session.id, "会话 ID"); }}><Hash size={13} /><span>复制会话 ID</span></ContextMenu.Item>
+    <ContextMenu.Item className="conversation-context-item" onSelect={() => { countFeature("session.copy-ref"); void copyText(session.path, "会话路径"); }}><Copy size={13} /><span>复制会话路径</span></ContextMenu.Item>
+    <ContextMenu.Item className="conversation-context-item" onSelect={() => { countFeature("session.copy-ref"); void copyText(session.id, "会话 ID"); }}><Hash size={13} /><span>复制会话 ID</span></ContextMenu.Item>
   </>;
 }
 
@@ -141,6 +142,7 @@ function ConversationMenu({ project, session, activity, projects, onStartRename,
       {native.processStatus === "running" ? <>
         <ContextMenu.Separator className="conversation-context-separator" />
         <ContextMenu.Item className="conversation-context-item" onSelect={() => {
+          countFeature("claude.close");
           void window.coilcoil.closeClaudeCodeSession(session.id).catch((error: unknown) => toastError(error instanceof Error ? error.message : String(error)));
         }}><Square size={13} /><span>结束 Claude Code 进程</span></ContextMenu.Item>
       </> : null}
@@ -440,6 +442,7 @@ export function WorkspaceSidebar({
         setDraggingSection(undefined);
         setSectionDropTarget(undefined);
         if (!dragged || dragged === section) return;
+        countFeature("workspace.reorder");
         setSectionOrder((current) => {
           const next = dropSidebarSection(current, dragged, section);
           saveSidebarSectionOrder(next);

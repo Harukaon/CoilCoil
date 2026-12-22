@@ -36,6 +36,7 @@ import { ProviderQuota } from "./ProviderQuota";
 import { SubscriptionAccountDialog } from "./SubscriptionAccountDialog";
 import { ConfirmDialog } from "../../ui/dialog";
 import { Checkbox, Field, TextArea, TextField } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 export type EditableModel = ModelProviderModelConfiguration & { uid: string };
 type ProviderDraft = Omit<ModelProviderConfigurationInput["provider"], "models"> & { models: EditableModel[] };
@@ -473,6 +474,7 @@ function OpenAIResponsesWsEditor({ runtimeId, onSaved, onReload }: {
       setApiKey("");
       onSaved(next);
       await onReload(next);
+      countFeature("provider.manage");
       toastSuccess("OpenAI Response (WS) 已连接；模型目录已刷新。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -660,6 +662,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
       onSaved(result.configuration);
       await load(result.provider.id, result.configuration);
       setAddingSubscription(false);
+      countFeature("provider.subscription");
       toastSuccess("账号已添加，请单独完成订阅登录。");
       return undefined;
     } catch (caught) { return caught instanceof Error ? caught.message : String(caught); }
@@ -750,6 +753,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
       const result = await window.coilcoil.request<ModelProviderSaveResult>({ type: "save_model_provider_configuration", input: buildInput() }, runtimeId);
       onSaved(result.configuration);
       await load(result.provider.id, result.configuration);
+      countFeature("provider.manage");
       toastSuccess(isBuiltinProvider ? "已保存设置。" : "已保存服务商。");
       return result;
     } catch (caught) {
@@ -769,6 +773,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
         : await window.coilcoil.request<RuntimeConfiguration>({ type: "remove_model_provider_configuration", provider: selectedId }, runtimeId);
       onSaved(next);
       await load(undefined, next);
+      countFeature("provider.manage");
       toastSuccess(selectedSource === "built-in" ? "已清除该服务商的凭据。" : "已移除该服务商配置。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -783,6 +788,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
     if (!provider || !credentialConfiguration.oauth) return;
     try {
       const state = await window.coilcoil.request<ModelProviderAuthState>({ type: "start_model_provider_oauth", provider }, runtimeId);
+      countFeature("provider.subscription");
       setOAuthFlow((current) => current?.flowId === state.flowId ? current : state);
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -816,6 +822,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
       const next = await window.coilcoil.request<RuntimeConfiguration>({ type: "remove_provider_auth", provider }, runtimeId);
       onSaved(next);
       await load(provider, next);
+      countFeature("provider.subscription");
       toastSuccess("已退出订阅登录。");
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -914,6 +921,7 @@ export function ModelSettings({ configuration, onSaved, runtimeId }: {
       toastError("请先选择要测试的模型。");
       return;
     }
+    countFeature("provider.test");
     setTesting(true);
     try {
       const headers = parseStringMap(providerHeadersText, "服务商请求头");

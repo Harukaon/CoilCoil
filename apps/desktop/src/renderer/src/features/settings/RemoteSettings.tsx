@@ -4,6 +4,7 @@ import type { RemoteAccessInput, RemoteAccessState, RemoteTunnelMode } from "../
 import { toastError, toastSuccess } from "../../ui/toast";
 import { platformComputerLabel, rendererPlatform } from "../../platform";
 import { Checkbox, Field, TextArea, TextField } from "../../ui/form";
+import { countFeature } from "../../featureUse";
 
 const TUNNEL_MODES: { id: RemoteTunnelMode; name: string; summary: string; available: boolean }[] = [
   {
@@ -67,6 +68,9 @@ export function RemoteSettings(): React.JSX.Element {
       const next = await window.coilcoil.saveRemoteAccess(input);
       setState(next);
       setPort(String(next.port));
+      // The notes box saves by itself while typing; it sets nothing up.
+      if (input.enabled !== undefined) countFeature("remote.toggle");
+      else if (input.notes === undefined) countFeature("remote.access-setup");
       if (done) toastSuccess(done);
     } catch (caught) {
       toastError(caught instanceof Error ? caught.message : String(caught));
@@ -132,7 +136,7 @@ export function RemoteSettings(): React.JSX.Element {
           </p>
           <div className="remote-code-row">
             <output className="remote-code" aria-label="配对码">{state.pairingCode}</output>
-            <button className="remote-action" type="button" disabled={saving} onClick={() => void window.coilcoil.regenerateRemotePairingCode()}>
+            <button className="remote-action" type="button" disabled={saving} onClick={() => { countFeature("remote.access-setup"); void window.coilcoil.regenerateRemotePairingCode(); }}>
               <RefreshCw size={13} />换一个
             </button>
           </div>
@@ -268,7 +272,7 @@ export function RemoteSettings(): React.JSX.Element {
           onSubmit={(event) => {
             event.preventDefault();
             void window.coilcoil.setRemoteAccount(username, password)
-              .then((next) => { setState(next); setPassword(""); toastSuccess(username.trim() && password ? "账号已保存。" : "账号已清除。"); })
+              .then((next) => { countFeature("remote.access-setup"); setState(next); setPassword(""); toastSuccess(username.trim() && password ? "账号已保存。" : "账号已清除。"); })
               .catch((caught: unknown) => toastError(caught instanceof Error ? caught.message : String(caught)));
           }}
         >
@@ -341,7 +345,7 @@ export function RemoteSettings(): React.JSX.Element {
                 </li>
               ))}
             </ul>
-            <button className="remote-action danger" type="button" onClick={() => void window.coilcoil.revokeRemoteDevices()}>
+            <button className="remote-action danger" type="button" onClick={() => { countFeature("remote.access-setup"); void window.coilcoil.revokeRemoteDevices(); }}>
               <Trash2 size={13} />全部吊销
             </button>
           </>

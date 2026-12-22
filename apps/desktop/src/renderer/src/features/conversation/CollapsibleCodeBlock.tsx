@@ -1,6 +1,7 @@
 import { Check, ChevronDown, ChevronUp, Copy } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { countFeature } from "../../featureUse";
 
 /** How tall a fenced block may be before it is folded, in pixels. */
 export const COLLAPSED_CODE_HEIGHT = 320;
@@ -75,6 +76,7 @@ export function CollapsibleCodeBlock({ children, ...props }: {
     void navigator.clipboard.writeText(text)
       .catch(() => window.coilcoil.copyText(text))
       .then(() => {
+        countFeature("chat.copy");
         setCopied(true);
         clearTimeout(copiedTimer.current);
         copiedTimer.current = setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);

@@ -11,6 +11,7 @@ import {
   HTML_WIDGET_THEME_EVENT,
   type WidgetThemeTokens,
 } from "./htmlWidget";
+import { countFeature } from "../../featureUse";
 
 const INITIAL_SETTLE_MS = 180;
 const STREAM_SETTLE_MS = 450;
@@ -148,6 +149,7 @@ export function HtmlWidgetCard({ source, children }: { source: string; children:
     void navigator.clipboard.writeText(source)
       .catch(() => window.coilcoil.copyText(source))
       .then(() => {
+        countFeature("chat.widget");
         setCopied(true);
         if (copyTimer.current) window.clearTimeout(copyTimer.current);
         copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
@@ -162,7 +164,7 @@ export function HtmlWidgetCard({ source, children }: { source: string; children:
           className="markdown-html-widget-label"
           type="button"
           title={collapsed ? `展开：${title ?? "交互视图"}` : `收起：${title ?? "交互视图"}`}
-          onClick={() => setCollapsed((current) => !current)}
+          onClick={() => { countFeature("chat.widget"); setCollapsed((current) => !current); }}
         >
           <Sparkles size={12} aria-hidden="true" />
           <span>{title ?? "交互视图"}</span>
@@ -173,7 +175,7 @@ export function HtmlWidgetCard({ source, children }: { source: string; children:
             type="button"
             title={collapsed ? "展开交互视图" : "折叠为一条"}
             aria-expanded={!collapsed}
-            onClick={() => setCollapsed((current) => !current)}
+            onClick={() => { countFeature("chat.widget"); setCollapsed((current) => !current); }}
           >
             {collapsed ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronUp size={12} aria-hidden="true" />}
             <span>{collapsed ? "展开" : "收起"}</span>
@@ -183,7 +185,7 @@ export function HtmlWidgetCard({ source, children }: { source: string; children:
               className="markdown-html-widget-btn"
               type="button"
               title="重新加载视图"
-              onClick={() => setReloadNonce((n) => n + 1)}
+              onClick={() => { countFeature("chat.widget"); setReloadNonce((n) => n + 1); }}
             >
               <RotateCw size={12} aria-hidden="true" />
               <span>刷新</span>
@@ -203,6 +205,7 @@ export function HtmlWidgetCard({ source, children }: { source: string; children:
             type="button"
             title={!collapsed && showSource ? "切回交互视图" : "查看 HTML 源码"}
             onClick={() => {
+              countFeature("chat.widget");
               if (collapsed) {
                 setCollapsed(false);
                 setShowSource(true);
