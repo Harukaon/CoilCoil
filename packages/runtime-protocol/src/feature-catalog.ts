@@ -148,7 +148,7 @@ export const FEATURE_GROUPS = {
     "mcp.mention": user("指定 MCP", "发送带 /mcp 名称 的消息"),
     "mcp.manage": both("管理 MCP", "保存、开关或删除"),
     "mcp.import": both("导入 MCP", "导入成功"),
-    "mcp.auth": both("MCP 登录", "发起登录"),
+    "mcp.auth": both("MCP 登录", "发起登录或登出"),
     "mcp.json": both("编辑 MCP JSON", "保存"),
     "mcp.health": user("MCP 健康命令", "手打 /mcp-health"),
     "usage.open": user("用量统计页", "打开"),
