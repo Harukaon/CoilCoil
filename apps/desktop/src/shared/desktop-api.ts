@@ -113,6 +113,18 @@ export type MacPermissionStatus = "granted" | "denied" | "unknown" | "unsupporte
  */
 export type MacPermissionId = "full-disk" | "screen-recording" | "app-management" | "accessibility";
 
+/** 「电脑操作」的开关、权限和后台进程状态。 */
+export interface ComputerUseState {
+  /** 只有 macOS 且安装包带了驱动时可用。 */
+  supported: boolean;
+  enabled: boolean;
+  running: boolean;
+  accessibility: MacPermissionStatus;
+  screenRecording: MacPermissionStatus;
+}
+
+export type ComputerUsePermission = "accessibility" | "screen-recording";
+
 export interface MacPermissions {
   platform: "darwin" | "other";
   status: Record<MacPermissionId, MacPermissionStatus>;
@@ -535,6 +547,10 @@ export interface CoilCoilDesktopApi extends ClaudeCodeDesktopAPI, SshFilesDeskto
   listImportableBrowsers(): Promise<ImportableProfile[]>;
   /** 打开系统设置里某一项权限那一页。 */
   openPermissionSettings(id: MacPermissionId): Promise<void>;
+  getComputerUse(): Promise<ComputerUseState>;
+  setComputerUseEnabled(enabled: boolean): Promise<ComputerUseState>;
+  /** 让 macOS 把 Spark Agent 列进对应权限的名单，并打开那一页设置。 */
+  requestComputerUsePermission(id: ComputerUsePermission): Promise<void>;
   /** 这台 Mac 现在给了哪些权限。每次调用都现探一遍，不缓存。 */
   getMacPermissions(): Promise<MacPermissions>;
   /** Copy one profile's cookies into the built-in browser. May prompt for the keychain. */

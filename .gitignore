@@ -8,6 +8,7 @@ build/
 !apps/desktop/build/
 apps/desktop/build/icon.iconset/
 apps/desktop/build/browser-import-helper/
+apps/desktop/build/computer-use/
 coverage/
 apps/desktop/out/
 apps/desktop/release/

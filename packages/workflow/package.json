@@ -28,6 +28,7 @@
       "./extensions/mcp-tools.ts",
       "./extensions/model-tasks.ts",
       "./extensions/browser-act.ts",
+      "./extensions/computer-use.ts",
       "./extensions/mcp-health.ts",
       "./extensions/project-memory.ts",
       "./extensions/response-metrics.ts",
@@ -43,6 +44,7 @@
   },
   "dependencies": {
     "@coilcoil/mcp": "0.1.0",
+    "@modelcontextprotocol/sdk": "1.30.0",
     "diff": "8.0.4",
     "jiti": "2.7.0",
     "node-pty": "1.2.0-beta.15",

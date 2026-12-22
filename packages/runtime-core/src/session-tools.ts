@@ -38,6 +38,7 @@ export const CHIEF_EXCLUDED_TOOLS = [
   "browser_type",
   "browser_tabs",
   "browser_close",
+  "computer",
   "find",
   "coilcoil",
   "model_tasks",
@@ -160,6 +161,7 @@ export async function configureSessionTools(
     && !LEGACY_BROWSER_TOOLS.has(name) && !name.startsWith("mcp__coilcoil_browser__")));
   upgraded.add("monitor");
   if (session.getToolDefinition("browser")) upgraded.add("browser");
+  if (session.getToolDefinition("computer")) upgraded.add("computer");
   if (previous.length !== upgraded.size || previous.some((name) => !upgraded.has(name))) {
     // This application upgrade was requested by the user; it changes declarations
     // once, while the saved messages and system-prompt snapshot stay intact.

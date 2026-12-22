@@ -10,11 +10,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, protocol, screen, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, protocol, screen, session, shell, systemPreferences } from "electron";
 import { createRequire } from "node:module";
 import type { DiagnosticLogBatch } from "@coilcoil/runtime-protocol";
 import type {
   BrowserUiViewport,
+  ComputerUsePermission,
+  ComputerUseState,
   ImportBrowserCookiesInput,
   MacPermissionId,
   McpConnectionTestInput,
@@ -30,6 +32,7 @@ import type {
 } from "../shared/desktop-api";
 import { appIconPath } from "./app-icon";
 import { macPermissions, openPermissionSettings } from "./mac-permissions";
+import { ComputerUseHost } from "./computer-use";
 import { BUBBLE_OPEN_SESSION_CHANNEL, setupBubbleWindow } from "./bubble-window.js";
 import { testMcpConnection } from "./mcp-connection-test.js";
 import { BrowserRuntimeManager } from "./browser-runtime";
@@ -180,6 +183,9 @@ const BROWSER_UI_VIEWPORT_CHANNEL = "browser:ui-viewport";
 const BROWSER_IMPORT_LIST_CHANNEL = "browser:import-list";
 const OPEN_FULL_DISK_ACCESS_CHANNEL = "system:open-full-disk-access";
 const MAC_PERMISSIONS_CHANNEL = "system:mac-permissions";
+const COMPUTER_USE_GET_CHANNEL = "computer-use:get";
+const COMPUTER_USE_SET_CHANNEL = "computer-use:set";
+const COMPUTER_USE_PERMISSION_CHANNEL = "computer-use:request-permission";
 const BROWSER_IMPORT_COOKIES_CHANNEL = "browser:import-cookies";
 const BROWSER_DATA_STATS_CHANNEL = "browser:data-stats";
 const BROWSER_SAVED_LOGINS_CHANNEL = "browser:saved-logins";
@@ -233,6 +239,53 @@ function chromeDevtoolsMcpEntry(): string {
   if (!app.isPackaged) return resolved;
   const unpacked = resolved.replace(`${join("app.asar", "node_modules")}`, `${join("app.asar.unpacked", "node_modules")}`);
   return existsSync(unpacked) ? unpacked : resolved;
+}
+
+let computerUseHost: ComputerUseHost | undefined;
+
+/** macOS only: the bundled Cua Driver, spawned here so it runs under Spark Agent's own permissions. */
+function computerUse(): ComputerUseHost | undefined {
+  if (process.platform !== "darwin") return undefined;
+  if (computerUseHost) return computerUseHost;
+  const driver = app.isPackaged
+    ? join(process.resourcesPath, "computer-use", "cua-driver")
+    : join(__dirname, "../../build/computer-use", process.arch, "cua-driver");
+  if (!existsSync(driver)) return undefined;
+  computerUseHost = new ComputerUseHost({
+    driver,
+    settingsFile: join(app.getPath("userData"), "computer-use.json"),
+    accessibilityGranted: () => systemPreferences.isTrustedAccessibilityClient(false),
+    log: (level, event, data) => diagnosticLog().log(level, "computer-use", event, data),
+  });
+  return computerUseHost;
+}
+
+function computerUseState(): ComputerUseState {
+  const host = computerUse();
+  const { status } = macPermissions();
+  host?.refreshAccess();
+  return {
+    supported: host !== undefined,
+    enabled: host?.enabled() ?? false,
+    running: host?.running() ?? false,
+    accessibility: status.accessibility,
+    screenRecording: status["screen-recording"],
+  };
+}
+
+function setComputerUseEnabled(enabled: boolean): ComputerUseState {
+  computerUse()?.setEnabled(enabled === true);
+  return computerUseState();
+}
+
+/** Asking once is what puts Spark Agent on the list; the user still flips the switch. */
+async function requestComputerUsePermission(id: ComputerUsePermission): Promise<void> {
+  if (process.platform !== "darwin") return;
+  if (id === "accessibility") systemPreferences.isTrustedAccessibilityClient(true);
+  else if (id === "screen-recording") {
+    await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }).catch(() => []);
+  } else return;
+  await openPermissionSettings(id);
 }
 
 function backgroundNodeExecutable(): string {
@@ -425,6 +478,7 @@ class RuntimeHost {
         COILCOIL_SESSION_DIR: join(app.getPath("userData"), "sessions"),
         COILCOIL_USAGE_LEDGER_FILE: join(app.getPath("userData"), "usage-ledger.jsonl"),
         COILCOIL_NODE_EXEC_PATH: nodeExecutable,
+        ...computerUse()?.runtimeEnvironment(),
         ...(primaryBrowserRuntime ? {
           COILCOIL_BROWSER_MCP_COMMAND: nodeExecutable,
           COILCOIL_BROWSER_MCP_ARGS: JSON.stringify([
@@ -734,6 +788,9 @@ function remoteController(): RemoteAccessController {
           case BROWSER_DIALOG_REPLY_CHANNEL: return browser.replyDialog(String(args[0]), String(args[1]), String(args[2]), args[3] === true, String(args[4] ?? ""));
           case BROWSER_IMPORT_LIST_CHANNEL: return listImportableProfiles();
           case MAC_PERMISSIONS_CHANNEL: return macPermissions();
+          case COMPUTER_USE_GET_CHANNEL: return computerUseState();
+          case COMPUTER_USE_SET_CHANNEL: return setComputerUseEnabled(args[0] as boolean);
+          case COMPUTER_USE_PERMISSION_CHANNEL: return requestComputerUsePermission(args[0] as ComputerUsePermission);
           case OPEN_FULL_DISK_ACCESS_CHANNEL: return openPermissionSettings(args[0] as MacPermissionId);
           case BROWSER_IMPORT_COOKIES_CHANNEL: return importBrowserCookies(args[0] as ImportBrowserCookiesInput, browser.partitionName());
           case BROWSER_DATA_STATS_CHANNEL: return browserDataStats(browser.partitionName());
@@ -1309,6 +1366,10 @@ app.whenReady().then(async () => {
   ipcMain.handle(BROWSER_IMPORT_LIST_CHANNEL, () => listImportableProfiles());
   // 每次都现探一遍：用户可能刚在系统设置里改完就切回来。
   ipcMain.handle(MAC_PERMISSIONS_CHANNEL, () => macPermissions());
+  ipcMain.handle(COMPUTER_USE_GET_CHANNEL, () => computerUseState());
+  ipcMain.handle(COMPUTER_USE_SET_CHANNEL, (_event, enabled: boolean) => setComputerUseEnabled(enabled));
+  ipcMain.handle(COMPUTER_USE_PERMISSION_CHANNEL, (_event, id: ComputerUsePermission) => requestComputerUsePermission(id));
+  computerUse()?.start();
   // 目的地在 mac-permissions 的表里写死，调用方只能递一个已知的 id——这条绕过了
   // openExternal 的协议白名单，不能让任何外来字符串走到 shell 那里。
   ipcMain.handle(OPEN_FULL_DISK_ACCESS_CHANNEL, (_event, id: MacPermissionId) => openPermissionSettings(id));
@@ -1458,6 +1519,7 @@ app.on("before-quit", (event) => {
   const claudeShutdown = Promise.resolve(claudeCodeRuntime?.dispose())
     .catch((error) => diagnosticLog().error("claude-code", "shutdown_failed", error));
   sshFiles?.dispose();
+  computerUseHost?.dispose();
   for (const terminal of terminalRuntimes.values()) terminal.dispose();
   browserRuntimes.clear();
   terminalRuntimes.clear();

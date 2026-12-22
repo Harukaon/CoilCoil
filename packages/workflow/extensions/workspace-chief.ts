@@ -71,6 +71,7 @@ export const CHIEF_FORBIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "browser_type",
   "browser_tabs",
   "browser_close",
+  "computer",
   "coilcoil",
   "model_tasks",
 ]);

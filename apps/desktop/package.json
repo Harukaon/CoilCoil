@@ -7,8 +7,8 @@
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
-    "dev": "node scripts/build-browser-import-helper.cjs && electron-vite dev",
-    "build": "node scripts/build-browser-import-helper.cjs && electron-vite build",
+    "dev": "node scripts/build-browser-import-helper.cjs && node scripts/fetch-computer-use-driver.mjs && electron-vite dev",
+    "build": "node scripts/build-browser-import-helper.cjs && node scripts/fetch-computer-use-driver.mjs && electron-vite build",
     "preview": "electron-vite preview",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
@@ -96,6 +96,16 @@
       "output": "release"
     },
     "mac": {
+      "extraResources": [
+        {
+          "from": "build/computer-use/${arch}/cua-driver",
+          "to": "computer-use/cua-driver"
+        },
+        {
+          "from": "../../docs/third-party/cua-driver",
+          "to": "licenses/cua-driver"
+        }
+      ],
       "hardenedRuntime": false,
       "timestamp": "none",
       "category": "public.app-category.developer-tools",

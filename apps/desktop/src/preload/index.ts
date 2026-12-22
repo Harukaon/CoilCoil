@@ -18,6 +18,8 @@ import type {
   BubbleSessionTarget,
   BubbleShortcutState,
   CoilCoilDesktopApi,
+  ComputerUsePermission,
+  ComputerUseState,
   DesktopPlatform,
   FilePreviewDocument,
   ImportableProfile,
@@ -112,6 +114,9 @@ type MountedProject = { name: string; path: string; kind: "workspace" };
 const BROWSER_IMPORT_LIST_CHANNEL = "browser:import-list";
 const OPEN_FULL_DISK_ACCESS_CHANNEL = "system:open-full-disk-access";
 const MAC_PERMISSIONS_CHANNEL = "system:mac-permissions";
+const COMPUTER_USE_GET_CHANNEL = "computer-use:get";
+const COMPUTER_USE_SET_CHANNEL = "computer-use:set";
+const COMPUTER_USE_PERMISSION_CHANNEL = "computer-use:request-permission";
 const BROWSER_IMPORT_COOKIES_CHANNEL = "browser:import-cookies";
 const BROWSER_DATA_STATS_CHANNEL = "browser:data-stats";
 const BROWSER_SAVED_LOGINS_CHANNEL = "browser:saved-logins";
@@ -223,6 +228,9 @@ const api: CoilCoilDesktopApi = {
   listImportableBrowsers: () => ipcRenderer.invoke(BROWSER_IMPORT_LIST_CHANNEL) as Promise<ImportableProfile[]>,
   openPermissionSettings: (id: MacPermissionId) => ipcRenderer.invoke(OPEN_FULL_DISK_ACCESS_CHANNEL, id) as Promise<void>,
   getMacPermissions: () => ipcRenderer.invoke(MAC_PERMISSIONS_CHANNEL) as Promise<MacPermissions>,
+  getComputerUse: () => ipcRenderer.invoke(COMPUTER_USE_GET_CHANNEL) as Promise<ComputerUseState>,
+  setComputerUseEnabled: (enabled: boolean) => ipcRenderer.invoke(COMPUTER_USE_SET_CHANNEL, enabled) as Promise<ComputerUseState>,
+  requestComputerUsePermission: (id: ComputerUsePermission) => ipcRenderer.invoke(COMPUTER_USE_PERMISSION_CHANNEL, id) as Promise<void>,
   importBrowserCookies: (input: ImportBrowserCookiesInput) =>
     ipcRenderer.invoke(BROWSER_IMPORT_COOKIES_CHANNEL, input) as Promise<BrowserImportSummary>,
   getBrowserDataStats: () => ipcRenderer.invoke(BROWSER_DATA_STATS_CHANNEL) as Promise<BrowserDataStats>,
