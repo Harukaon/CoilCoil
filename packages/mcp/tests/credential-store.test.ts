@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readFileSync, statSync, writeFileSync, readdirSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync, readdirSync } from "node:fs";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpCredentialStore, credentialKey, defaultCredentialFile } from "../src/credential-store.ts";
@@ -73,6 +75,30 @@ test("登出连动态注册的客户端一起删", () => {
   // 只删令牌、留着注册信息，下次授权会悄悄复用一个用户以为已经扔掉的身份。
   assert.equal(credentials.get("a"), undefined);
   assert.deepEqual(credentials.get("b")?.tokens, { access_token: "two" });
+});
+
+test("几个进程同时存不同服务器的登录，一份都不能丢", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "coilcoil-mcp-store-"));
+  const file = join(directory, "mcp-credentials.json");
+  const module = new URL("../src/credential-store.ts", import.meta.url).href;
+  const script = `const { McpCredentialStore } = await import(${JSON.stringify(module)});
+    const store = new McpCredentialStore(${JSON.stringify(file)});
+    for (let i = 0; i < 40; i++) store.update(process.argv[1] + "-" + i, { tokens: { access_token: "x" } });`;
+  await Promise.all(["a", "b", "c"].map((name) => promisify(execFile)(
+    process.execPath, ["--import", "tsx", "--input-type=module", "-e", script, name],
+  )));
+  assert.equal(new McpCredentialStore(file).authenticatedKeys().length, 120);
+});
+
+test("持锁的进程崩溃后，别的进程接得过来", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "coilcoil-mcp-store-")), "mcp-credentials.json");
+  const store = new McpCredentialStore(file);
+  const past = new Date(Date.now() - 60_000);
+  for (const lock of [`${file}.lock`, `${file}.k.refresh.lock`]) {
+    mkdirSync(lock);
+    utimesSync(lock, past, past);
+  }
+  assert.equal(await store.withRefreshLock("k", async () => store.update("k", { state: "s" }).state), "s");
 });
 
 test("认得出谁手上有能用的令牌", () => {

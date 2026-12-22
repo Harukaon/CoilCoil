@@ -15,10 +15,12 @@
     "@earendil-works/pi-mcp": "file:../../vendor/pi/packages/mcp",
     "@coilcoil/runtime-protocol": "0.1.0",
     "@modelcontextprotocol/sdk": "1.30.0",
-    "@coilcoil/diagnostics": "0.1.0"
+    "@coilcoil/diagnostics": "0.1.0",
+    "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
     "@types/node": "26.1.2",
+    "@types/proper-lockfile": "4.1.4",
     "tsx": "4.20.6",
     "typescript": "5.9.3"
   }

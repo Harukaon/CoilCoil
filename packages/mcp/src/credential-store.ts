@@ -23,11 +23,22 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import lockfile from "proper-lockfile";
 
 /** Owner read/write only. These are bearer tokens; nobody else on the box needs them. */
 const FILE_MODE = 0o600;
 const DIRECTORY_MODE = 0o700;
 const STORE_VERSION = 1;
+/** A crashed writer's lock is taken over after this; proper-lockfile allows no less. */
+const WRITE_LOCK_STALE_MS = 2_000;
+const WRITE_LOCK_WAIT_MS = 3_000;
+const WRITE_LOCK_RETRY_MS = 5;
+/** Renewed while the holder lives, so a slow token endpoint does not make it stale. */
+const REFRESH_LOCK_STALE_MS = 10_000;
+/** Longer than the stale limit, so a killed holder never blocks a refresh for good. */
+const REFRESH_LOCK_WAIT_MS = 30_000;
+const REFRESH_LOCK_RETRY_MS = 50;
 
 export interface McpCredentialRecord {
   /** The address the record was filed under, kept legible for debugging. */
@@ -47,6 +58,13 @@ export interface McpCredentialRecord {
 interface StoreFile {
   version: number;
   servers: Record<string, McpCredentialRecord>;
+}
+
+/** Another process kept the refresh lock for the whole wait. */
+export class McpRefreshLockBusyError extends Error {}
+
+function isLocked(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === "ELOCKED";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -80,7 +98,8 @@ export function defaultCredentialFile(agentDir: string): string {
 }
 
 export class McpCredentialStore {
-  constructor(private readonly file: string) {}
+  /** Stores are created per session; the file is what they actually share. */
+  constructor(readonly file: string) {}
 
   private read(): StoreFile {
     try {
@@ -111,20 +130,91 @@ export class McpCredentialStore {
     }
   }
 
+  /**
+   * Hold the file for one read-modify-write.
+   *
+   * Every write replaces the whole file, so without this two processes saving
+   * different servers at the same moment lose one of the two logins.
+   */
+  private withWriteLock<T>(work: () => T): T {
+    mkdirSync(dirname(this.file), { recursive: true, mode: DIRECTORY_MODE });
+    const deadline = Date.now() + WRITE_LOCK_WAIT_MS;
+    let release: (() => void) | undefined;
+    while (!release) {
+      try {
+        release = lockfile.lockSync(this.file, {
+          realpath: false,
+          stale: WRITE_LOCK_STALE_MS,
+          onCompromised: () => undefined,
+        });
+      } catch (error) {
+        if (!isLocked(error) || Date.now() >= deadline) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, WRITE_LOCK_RETRY_MS);
+      }
+    }
+    try {
+      return work();
+    } finally {
+      try { release(); } catch { /* Taken over as stale; there is nothing left to release. */ }
+    }
+  }
+
+  /**
+   * Run one token refresh for one server, across every process using this file.
+   *
+   * Separate from the write lock because it is held over a network request.
+   */
+  async withRefreshLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+    mkdirSync(dirname(this.file), { recursive: true, mode: DIRECTORY_MODE });
+    const deadline = Date.now() + REFRESH_LOCK_WAIT_MS;
+    let release: (() => Promise<void>) | undefined;
+    while (!release) {
+      try {
+        release = await lockfile.lock(`${this.file}.${key}.refresh`, {
+          realpath: false,
+          stale: REFRESH_LOCK_STALE_MS,
+          // The default throws from a timer and would take the process down.
+          onCompromised: () => undefined,
+        });
+      } catch (error) {
+        if (!isLocked(error)) throw error;
+        if (Date.now() >= deadline) throw new McpRefreshLockBusyError("另一个 CoilCoil 正在续期这份登录，等了太久还没有完成，请稍后再试。");
+        await delay(REFRESH_LOCK_RETRY_MS);
+      }
+    }
+    try {
+      return await work();
+    } finally {
+      await release().catch(() => undefined);
+    }
+  }
+
   get(key: string): McpCredentialRecord | undefined {
     return this.read().servers[key];
   }
 
   /** Merge fields into one record. Passing `undefined` for a field removes it. */
   update(key: string, patch: McpCredentialRecord): McpCredentialRecord {
-    const store = this.read();
-    const next: McpCredentialRecord = { ...store.servers[key], ...patch, updatedAt: Date.now() };
-    for (const [field, value] of Object.entries(patch)) {
-      if (value === undefined) delete next[field as keyof McpCredentialRecord];
-    }
-    store.servers[key] = next;
-    this.write(store);
-    return next;
+    return this.updateIf(key, () => true, patch) as McpCredentialRecord;
+  }
+
+  /** `update`, only if the record on disk still passes; undefined when it did not. */
+  updateIf(
+    key: string,
+    matches: (current: McpCredentialRecord | undefined) => boolean,
+    patch: McpCredentialRecord,
+  ): McpCredentialRecord | undefined {
+    return this.withWriteLock(() => {
+      const store = this.read();
+      if (!matches(store.servers[key])) return undefined;
+      const next: McpCredentialRecord = { ...store.servers[key], ...patch, updatedAt: Date.now() };
+      for (const [field, value] of Object.entries(patch)) {
+        if (value === undefined) delete next[field as keyof McpCredentialRecord];
+      }
+      store.servers[key] = next;
+      this.write(store);
+      return next;
+    });
   }
 
   /**
@@ -135,10 +225,20 @@ export class McpCredentialStore {
    * registration the user believes they threw away.
    */
   clear(key: string): void {
-    const store = this.read();
-    if (!(key in store.servers)) return;
-    delete store.servers[key];
-    this.write(store);
+    this.clearIf(key, () => true);
+  }
+
+  /** `clear`, only if the record on disk still passes; false when it did not. */
+  clearIf(key: string, matches: (current: McpCredentialRecord | undefined) => boolean): boolean {
+    if (!this.get(key)) return matches(undefined);
+    return this.withWriteLock(() => {
+      const store = this.read();
+      if (!matches(store.servers[key])) return false;
+      if (!(key in store.servers)) return true;
+      delete store.servers[key];
+      this.write(store);
+      return true;
+    });
   }
 
   /** Which servers currently hold a usable token, for the panel to report. */
