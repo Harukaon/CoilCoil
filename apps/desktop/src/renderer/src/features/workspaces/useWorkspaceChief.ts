@@ -98,6 +98,9 @@ export function useWorkspaceChief({
     projectRef.current = owner;
     setProject(owner);
     window.localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, owner.path);
+    // The chief is a row in the project's list; opening it from a link or the
+    // project menu must not leave that row hidden in a collapsed folder.
+    setExpandedProjects((current) => new Set(current).add(owner.path));
     if (cached) {
       applySnapshot(cached);
     } else {

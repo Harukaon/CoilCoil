@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { isKnownTool } from "../extensions/feature-usage.ts";
 
 /**
  * What every CoilCoil tool tells the model, checked once for all of them.
@@ -94,5 +95,11 @@ test("CoilCoil tool descriptions and parameter descriptions are English", async 
     for (const { path, text } of texts) {
       assert.doesNotMatch(text, CJK, `${tool.name} ${path} is not English: ${text.slice(0, 80)}`);
     }
+  }
+});
+
+test("every tool is either counted as a feature or listed as uncounted", async () => {
+  for (const { name } of await registeredTools()) {
+    assert.ok(isKnownTool(name), `${name}: map it to a feature in feature-usage.ts, or add it to UNCOUNTED_TOOLS`);
   }
 });

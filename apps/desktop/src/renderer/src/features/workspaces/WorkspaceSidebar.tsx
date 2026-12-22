@@ -25,6 +25,7 @@ import {
   Radar,
   Settings,
   Sparkles,
+  Waypoints,
 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { ProjectSelection, SessionRole, SessionSummary } from "@coilcoil/runtime-protocol";
@@ -266,6 +267,35 @@ function CrossProjectSessionRow({ project, session, activity, pinned, variant, a
   </ContextMenu.Root>;
 }
 
+/**
+ * The workspace chief, always the first row under its project.
+ *
+ * It is a fixture of the workspace rather than one of its conversations: it is
+ * listed before it has ever been opened, takes none of the visible-row quota,
+ * and has no archive button, menu or timestamp. While it is quiet the icon
+ * holds the status slot, so the title does not move when a marker appears.
+ */
+function WorkspaceChiefRow({ project, activity, active, onOpen }: {
+  project: ProjectSelection;
+  activity?: SessionActivityState;
+  active: boolean;
+  onOpen: () => void;
+}): React.JSX.Element {
+  const status = conversationStatusMarker(conversationStatusKind(activity, false));
+  return <div className="conversation-row-wrap">
+    <button
+      className={`conversation-row chief-conversation-row ${active ? "active" : ""}`}
+      type="button"
+      title={`打开「${project.name}」工作区总管`}
+      aria-current={active ? "page" : undefined}
+      onClick={onOpen}
+    >
+      <span className="conversation-status">{status ?? <Waypoints className="chief-conversation-icon" size={11} strokeWidth={2} aria-hidden="true" />}</span>
+      <span className="conversation-title-text">总管</span>
+    </button>
+  </div>;
+}
+
 export function WorkspaceSidebar({
   projects,
   activeProject,
@@ -321,7 +351,7 @@ export function WorkspaceSidebar({
   claudeCodeAvailability?: ClaudeCodeAvailability;
   onOpenProject: () => void;
   onToggleProject: (path: string) => void;
-  onOpenWorkspaceChief?: (project: ProjectSelection) => void;
+  onOpenWorkspaceChief: (project: ProjectSelection) => void;
   onShowMoreSessions: (path: string, limit: number) => void;
   onOpenConversation: (project: ProjectSelection, session: SessionSummary) => void;
   onArchiveConversation: (project: ProjectSelection, session: SessionSummary) => void;
@@ -512,6 +542,7 @@ export function WorkspaceSidebar({
       const collapsedLimit = collapsedSessionLimit();
       const visibleLimit = Math.max(collapsedLimit, expandedSessionLimits[project.path] ?? collapsedLimit);
       const { rows: visibleSessions, hiddenCount, plainTotal } = visibleProjectSessions(allSessions, visibleLimit);
+      const chief = allSessions.find((session) => session.role === "chief");
       const chiefActive = project.path === activeProject?.path && activeSessionRole === "chief";
       const hasPinnedWorkers = allSessions.some((session) => session.role !== "chief" && session.pinned);
       return (
@@ -519,7 +550,7 @@ export function WorkspaceSidebar({
           <ContextMenu.Root>
             <ContextMenu.Trigger asChild>
               <div
-                className={`project-row ${chiefActive ? "chief-active" : ""} ${draggingPath === project.path ? "dragging" : ""} ${dropTargetPath === project.path ? "drop-target" : ""}`}
+                className={`project-row ${draggingPath === project.path ? "dragging" : ""} ${dropTargetPath === project.path ? "drop-target" : ""}`}
                 draggable={reorderable(project)}
                 onDragStart={(event) => {
                   if (!reorderable(project)) return;
@@ -548,22 +579,12 @@ export function WorkspaceSidebar({
                 <button
                   className="project-toggle"
                   type="button"
-                  aria-label={expanded ? `收起 ${project.name}` : `展开 ${project.name}`}
                   aria-expanded={expanded}
                   title={expanded ? "收起对话列表" : "展开对话列表"}
                   onClick={() => onToggleProject(project.path)}
                 >
                   <span className="project-leading"><Folder className="project-folder-icon" size={15} strokeWidth={1.7} />{expanded ? <ChevronDown className="project-hover-icon" size={14} /> : <ChevronRight className="project-hover-icon" size={14} />}</span>
-                </button>
-                <button
-                  className={`project-chief-trigger ${chiefActive ? "active" : ""}`}
-                  type="button"
-                  title={`打开「${project.name}」工作区总管`}
-                  aria-current={chiefActive ? "page" : undefined}
-                  onClick={() => (onOpenWorkspaceChief ? onOpenWorkspaceChief(project) : onToggleProject(project.path))}
-                >
                   <span className="project-name">{project.name}</span>
-                  {chiefActive ? <span className="project-chief-pill">总管</span> : null}
                   {workspaceActivityText ? (
                     // 运行中是一个转圈，读完了是一个静止的绿点。原来两种状态共用
                     // 一个绿点加呼吸动画，扫过去分不出「还在跑」和「跑完了没看」
@@ -583,17 +604,13 @@ export function WorkspaceSidebar({
             </ContextMenu.Trigger>
             <ContextMenu.Portal>
               <ContextMenu.Content className="conversation-context-menu" collisionPadding={8}>
-                {onOpenWorkspaceChief ? (
-                  <>
-                    <ContextMenu.Item
-                      className="conversation-context-item"
-                      onSelect={() => onOpenWorkspaceChief(project)}
-                    >
-                      <span>打开工作区总管</span>
-                    </ContextMenu.Item>
-                    <ContextMenu.Separator className="conversation-context-separator" />
-                  </>
-                ) : null}
+                <ContextMenu.Item
+                  className="conversation-context-item"
+                  onSelect={() => onOpenWorkspaceChief(project)}
+                >
+                  <span>打开工作区总管</span>
+                </ContextMenu.Item>
+                <ContextMenu.Separator className="conversation-context-separator" />
                 <ContextMenu.Item
                   className="conversation-context-item"
                   disabled={project.kind === "home"}
@@ -614,6 +631,12 @@ export function WorkspaceSidebar({
           </ContextMenu.Root>
           <div className={`conversation-list-shell ${expanded ? "expanded" : ""}`} aria-hidden={!expanded}>
             <div className="conversation-list">
+              <WorkspaceChiefRow
+                project={project}
+                activity={chief ? sessionActivity[chief.path] : undefined}
+                active={chiefActive}
+                onOpen={() => onOpenWorkspaceChief(project)}
+              />
               {/* 这里原来有一行「新对话」占位。拿掉了：空的输入框本身就是「还没有
                   对话」，再给它一行列表项反而像凭空多出一条记录——归档完最明显，
                   刚删掉一条，列表顶上立刻冒出一条新的。现在没有可选的对话时，列表

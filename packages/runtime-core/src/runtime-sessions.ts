@@ -36,6 +36,7 @@ import { installSetupRpc } from "./runtime-setup-rpc.js";
 import { installWorkspaceChiefRpc, markChiefSessionManager, sessionRoleFromEntries } from "./runtime-chief-rpc.js";
 import { installMemoryStatusChannel } from "./runtime-memory-status.js";
 import { installWorkflowDiagnostics } from "./runtime-workflow-diagnostics.js";
+import { installFeatureUsage } from "./runtime-feature-usage.js";
 import { installBackgroundWaitState } from "./runtime-background-wait.js";
 import { sessionUsage } from "./session-values.js";
 import { installCompactionSettings } from "./compaction-settings.js";
@@ -462,6 +463,7 @@ export abstract class RuntimeSessions extends RuntimeMcpConfig {
       }, compactionLogContext());
     });
     installWorkflowDiagnostics(eventBus, this.log);
+    installFeatureUsage(eventBus, (event) => this.emitEvent(event));
     this.installSubagentVisibility(eventBus);
     const memoryStatus = installMemoryStatusChannel(eventBus, {
       cwd,

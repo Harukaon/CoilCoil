@@ -1,5 +1,6 @@
 import { LoaderCircle, Pencil, Plus, Save, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { AntigravityStatusLine, useAntigravityStatus } from "../subagents/AntigravityStatusLine";
 import type {
   RuntimeConfiguration,
   SaveSubagentProfileInput,
@@ -13,7 +14,9 @@ import { Select } from "../../ui/Select";
 import { toastError, toastSuccess } from "../../ui/toast";
 import { SubagentProfileDialog } from "./SubagentProfileDialog";
 import {
+  antigravityModelOptions,
   chosenSubagentModel,
+  isAntigravitySubagent,
   isCustomSubagent,
   subagentBlurb,
   subagentModelOptions,
@@ -40,6 +43,7 @@ export function SubagentSettings({
 }): React.JSX.Element {
   const list = useSubagentProfiles(runtimeId, cwd);
   const { models, setModels } = list;
+  const antigravity = useAntigravityStatus(runtimeId);
   const availableModels = useMemo(() => configuration?.models.filter((model) => model.configured) ?? [], [configuration?.models]);
   const [saving, setSaving] = useState(false);
   /** The form: open for a new subagent (no profile) or for one being changed. */
@@ -165,10 +169,12 @@ export function SubagentSettings({
                   ) : null}
                 </div>
                 <small>{subagentBlurb(profile)}</small>
+                {isAntigravitySubagent(profile) ? <AntigravityStatusLine {...antigravity} /> : null}
               </div>
               <Select
                 value={selected}
-                options={subagentModelOptions({ fileModel: profile.fileModel, selected, models: availableModels })}
+                options={isAntigravitySubagent(profile) ? antigravityModelOptions(antigravity.status, selected)
+                  : subagentModelOptions({ fileModel: profile.fileModel, selected, models: availableModels })}
                 onChange={(model) => setModels((current) => ({ ...current, [profile.name]: model }))}
                 ariaLabel={`${title} 默认模型`}
                 disabled={saving}

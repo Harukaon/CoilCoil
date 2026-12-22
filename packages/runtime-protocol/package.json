@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./model-catalog": "./src/model-catalog.ts"
+    "./model-catalog": "./src/model-catalog.ts",
+    "./feature-catalog": "./src/feature-catalog.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",

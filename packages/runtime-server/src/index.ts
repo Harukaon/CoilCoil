@@ -112,6 +112,8 @@ function answersFromWorkspaceConfiguration(command: RuntimeCommand): boolean {
     || command.type === "get_mcp_status"
     || command.type === "get_memory_configuration"
     || command.type === "get_subagent_configuration"
+    || command.type === "get_antigravity_status"
+    || command.type === "login_antigravity"
     || command.type === "list_subagent_profiles"
     || command.type === "save_subagent_profile"
     || command.type === "delete_subagent_profile"
@@ -1526,6 +1528,10 @@ export class RuntimeServer {
         return runtime.saveMemoryConfiguration(command.input, command.cwd);
       case "get_subagent_configuration":
         return runtime.getSubagentConfiguration();
+      case "get_antigravity_status":
+        return runtime.getAntigravityStatus();
+      case "login_antigravity":
+        return runtime.loginAntigravity();
       case "list_subagent_profiles":
         return runtime.listSubagentProfiles(command.cwd);
       case "save_subagent_profile":

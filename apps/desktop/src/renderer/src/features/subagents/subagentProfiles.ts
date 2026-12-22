@@ -1,4 +1,5 @@
 import type {
+  AntigravityStatus,
   RuntimeConfiguration,
   SaveSubagentProfileInput,
   SubagentProfileInfo,
@@ -19,10 +20,37 @@ const BUILTIN_BLURBS: Record<string, string> = {
   worker: "编码实现与文件修改",
   reviewer: "独立代码评审",
   hacker: "自己设计用例，找出已完成代码里的问题",
+  antigravity: "Google 反重力，用自己的工具和订阅额度独立完成任务",
 };
+
+/** Runs Google's CLI, so it takes Antigravity's models and none of the configured providers'. */
+export function isAntigravitySubagent(profile: Pick<SubagentProfileInfo, "name" | "source">): boolean {
+  return profile.source === "builtin" && profile.name === "antigravity";
+}
+
+export function antigravityModelOptions(status: AntigravityStatus | undefined, selected: string): SelectOption[] {
+  const models = (status?.models ?? []).map((model) => ({ value: `antigravity/${model.id}`, label: model.name, detail: model.id }));
+  return [
+    { value: "", label: "未配置（此子 Agent 不可用）", detail: "选择模型后，主对话才能派发任务给它" },
+    ...(selected && !models.some((model) => model.value === selected)
+      ? [{ value: selected, label: selected.replace(/^antigravity\//, ""), detail: status ? "当前不可用" : "读取中" }] : []),
+    ...models,
+  ];
+}
+
+/** One line on whether it can run and what is left of the plan. */
+export function antigravityStatusText(status: AntigravityStatus | undefined): string {
+  if (!status) return "状态读取中";
+  if (!status.installed) return "未安装命令行工具";
+  if (!status.signedIn) return "未登录";
+  const labels = { "5h": "5 小时", weekly: "每周", other: "其他" };
+  const quota = status.quota.map((item) => `${labels[item.window]}剩余 ${item.remainingPercent}%`).join("，");
+  return [status.account ?? "已登录", quota].filter(Boolean).join(" · ");
+}
 
 export function subagentTitle(profile: Pick<SubagentProfileInfo, "name" | "source">): string {
   if (profile.source !== "builtin") return profile.name;
+  if (isAntigravitySubagent(profile)) return "Antigravity（反重力）";
   return `${profile.name.charAt(0).toUpperCase()}${profile.name.slice(1)}`;
 }
 

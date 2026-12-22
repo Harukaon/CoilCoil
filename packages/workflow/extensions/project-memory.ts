@@ -4,6 +4,7 @@ import { resolve as resolvePath } from "node:path";
 import { RUNTIME_BRIDGE_STATE_EVENT, type RuntimeBridgeState } from "./runtime-bridge.ts";
 import { MEMORY_STATUS_PUBLISHER_REQUEST, type MemoryStatusPublisherRequest } from "./memory-status-channel.ts";
 import { workflowDiagnosticLog } from "./diagnostic-channel.ts";
+import { featureReporter } from "./feature-usage.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -178,6 +179,7 @@ export default function projectMemoryExtension(
   const backgroundWarningState = { warned: false };
   const storageRoot = resolveProjectMemoryStorageRoot(env);
   const diagnostic = workflowDiagnosticLog(pi.events);
+  const reportFeature = featureReporter(pi.events);
   const recordSchedule = (cwd: string, sessionFile: string | undefined, reason: string, immediate = false): void => {
     diagnostic.log("info", "memory", "scheduled", { cwd, source: "automatic", reason,
       delayMs: immediate ? 0 : options.idleDelayMs ?? DEFAULT_MEMORY_IDLE_DELAY_MS }, { sessionPath: sessionFile });
@@ -324,6 +326,7 @@ export default function projectMemoryExtension(
         canStart: source === "automatic" ? canStart : undefined,
         onStarted: () => {
           record("started", { ...inputMetadata, preparationMs: Date.now() - attemptStartedAt });
+          if (source === "automatic") reportFeature("memory.run");
           publishStatus(cwd, {
             state: "running",
             source,

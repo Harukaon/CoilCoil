@@ -39,7 +39,8 @@
       "./extensions/read-cache.ts",
       "./extensions/workspace-chief.ts",
       "./extensions/runtime-bridge.ts",
-      "./extensions/setup-tool.ts"
+      "./extensions/setup-tool.ts",
+      "./extensions/feature-usage.ts"
     ]
   },
   "dependencies": {

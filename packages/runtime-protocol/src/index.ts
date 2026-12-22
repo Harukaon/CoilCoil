@@ -1,3 +1,5 @@
+import type { FeatureId } from "./feature-catalog.ts";
+
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type AgentMode = "standard" | "unrestricted";
@@ -1414,6 +1416,16 @@ export interface SubagentProfilesSnapshot {
   availableTools: string[];
 }
 
+/** Google's Antigravity CLI, as it reports itself. Its models run in its own process on the user's Antigravity plan. */
+export interface AntigravityStatus {
+  installed: boolean;
+  signedIn: boolean;
+  account?: string;
+  models: Array<{ id: string; name: string }>;
+  /** What is left of each quota window, 0 to 100. */
+  quota: Array<{ id: string; window: "5h" | "weekly" | "other"; remainingPercent: number; resetsAt?: number }>;
+}
+
 /** Where a profile the user writes is kept: their own folder (every project) or the open project's. */
 export type SubagentProfileScope = Exclude<SubagentProfileSource, "builtin">;
 
@@ -1781,6 +1793,8 @@ export type RuntimeCommand =
   | { type: "get_memory_configuration"; cwd?: string }
   | { type: "save_memory_configuration"; input: SaveMemoryConfigurationInput; cwd?: string }
   | { type: "get_subagent_configuration" }
+  | { type: "get_antigravity_status" }
+  | { type: "login_antigravity" }
   | { type: "list_subagent_profiles"; cwd?: string }
   | { type: "save_subagent_profile"; input: SaveSubagentProfileInput; cwd?: string }
   | { type: "delete_subagent_profile"; name: string; scope: SubagentProfileScope; cwd?: string }
@@ -1893,6 +1907,8 @@ export type RuntimeEvent =
   | { type: "runtime_notice"; level: "info" | "success" | "error"; message: string }
   | { type: "run_state"; running: boolean; aborting?: boolean }
   | { type: "runtime_released" }
+  /** The AI or a background job used a product feature. Kept by the main process, never shown. */
+  | { type: "feature_used"; feature: FeatureId }
   | { type: "runtime_error"; message: string; detail?: string };
 
 export interface RuntimeCommandEnvelope {

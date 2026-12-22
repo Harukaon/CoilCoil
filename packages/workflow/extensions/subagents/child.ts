@@ -19,6 +19,7 @@ import { purposeToleranceExtension } from "../audit-policy.ts";
 import imageLimitsExtension from "../image-limits.ts";
 import { installMemoryWritePolicy } from "../memory-jottings.ts";
 import { WORKFLOW_DIAGNOSTIC_PUBLISHER_REQUEST, workflowDiagnosticLog } from "../diagnostic-channel.ts";
+import { FEATURE_USE_REPORTER_REQUEST, toolFeatureUse } from "../feature-usage.ts";
 import { requestDiagnosticExtension } from "../request-diagnostics.ts";
 import fileDiffExtension from "../file-diff.ts";
 import readCacheExtension from "../read-cache.ts";
@@ -159,6 +160,7 @@ function createChildEventBus(parentEvents?: ParentEvents) {
   const bus = createEventBus();
   if (parentEvents) {
     bus.on(WORKFLOW_DIAGNOSTIC_PUBLISHER_REQUEST, (data) => parentEvents.emit(WORKFLOW_DIAGNOSTIC_PUBLISHER_REQUEST, data));
+    bus.on(FEATURE_USE_REPORTER_REQUEST, (data) => parentEvents.emit(FEATURE_USE_REPORTER_REQUEST, data));
     bus.on(MCP_MANAGER_CHANNEL, (data) => {
       parentEvents.emit(MCP_MANAGER_CHANNEL, data);
       const request = data as { manager?: unknown };
@@ -232,6 +234,7 @@ async function buildChildSession(options: {
   const promptAdditions = childPromptAdditions(tools, options.systemPrompt);
   const extensionFactories: InlineExtension[] = childToolExtensions(tools);
   extensionFactories.push({ name: "coilcoil-subagent-purpose-tolerance", hidden: true, factory: purposeToleranceExtension });
+  extensionFactories.push({ name: "coilcoil-subagent-feature-use", hidden: true, factory: toolFeatureUse });
   extensionFactories.push({ name: "coilcoil-subagent-image-limits", hidden: true, factory: imageLimitsExtension });
   extensionFactories.push(requestDiagnosticExtension(diagnostic, { role: "subagent", parentSessionId: options.parentSessionId }));
   extensionFactories.push({ name: "coilcoil-subagent-memory-policy", hidden: true,

@@ -19,6 +19,8 @@ import {
   reopenChildSession,
   scanResumableChildren,
 } from "./subagents/child.ts";
+import { antigravityModelId, openAntigravitySession } from "./subagents/antigravity.ts";
+import { ANTIGRAVITY_MODEL_PREFIX, ANTIGRAVITY_PROFILE, antigravityCommand } from "./subagents/antigravity-cli.ts";
 import {
   formatCustomProfiles,
   formatProfileCatalog,
@@ -79,7 +81,8 @@ const SubagentParams = Type.Object({
 });
 
 interface ResolvedModel {
-  model: Model<never>;
+  /** Undefined for Antigravity, which runs its own models in its own process. */
+  model: Model<never> | undefined;
   label: string;
 }
 
@@ -156,6 +159,17 @@ function resolveModel(query: string, ctx: ExtensionContext, policy: SubagentVisi
   if (!model) return { error: "未找到配置的模型。" };
   if (!ctx.modelRegistry.hasConfiguredAuth(model)) return { error: "模型账号尚未认证。" };
   return { model, label: `${model.provider}/${model.id}` };
+}
+
+/** The built-in Antigravity profile runs Google's CLI instead of a model of ours. */
+function isAntigravity(profile: SubagentProfile | undefined): boolean {
+  return profile?.source === "builtin" && profile.name === ANTIGRAVITY_PROFILE;
+}
+
+function resolveAntigravityModel(query: string): ResolvedModel | { error: string } {
+  if (!antigravityModelId(query)) return { error: `反重力只能使用自己的模型（${ANTIGRAVITY_MODEL_PREFIX}…）。` };
+  if (!antigravityCommand()) return { error: "未安装反重力命令行工具（agy）。" };
+  return { model: undefined, label: query };
 }
 
 export function resumeToolsForRun(run: ChildRun, profile?: SubagentProfile): string[] | undefined {
@@ -338,6 +352,10 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
       }
       const query = configuredSubagentModel(settings, profile.name) || profile.model?.trim();
       if (!query) continue;
+      if (isAntigravity(profile)) {
+        resolutions.set(profile.name, resolveAntigravityModel(query));
+        continue;
+      }
       if (!policy) {
         policy = {};
         pi.events.emit(SUBAGENT_VISIBILITY_REQUEST, policy);
@@ -661,6 +679,15 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
     if (!resolvedCwd.cwd) return { error: resolvedCwd.error ?? "无法确定子 Agent 恢复目录。" };
     refreshProfiles();
     const profile = profiles.get(run.agent);
+    if (antigravityModelId(run.model)) {
+      try {
+        return { handle: await openAntigravitySession({
+          cwd: resolvedCwd.cwd, sessionFile: run.sessionFile, onEvent: (event) => handleChildEvent(run, event),
+        }) };
+      } catch (error) {
+        return { error: `反重力会话恢复失败：${errorMessage(error)}` };
+      }
+    }
     const tools = resumeToolsForRun(run, profile);
     if (!tools) return { error: `子 Agent profile ${run.agent} 已不存在，且会话未保存原工具权限，拒绝以更宽权限恢复。` };
     try {
@@ -796,7 +823,13 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
 
     let handle: ChildSessionHandle;
     try {
-      handle = await createChildSession({
+      handle = isAntigravity(profile) ? await openAntigravitySession({
+        cwd: childCwd,
+        modelId: antigravityModelId(resolved.label),
+        systemPrompt: profile?.systemPrompt,
+        fresh: { parentSessionDir: ctx.sessionManager.getSessionDir(), parentSessionId: ctx.sessionManager.getSessionId(), meta },
+        onEvent: (event) => handleChildEvent(run, event),
+      }) : await createChildSession({
         cwd: childCwd,
         agentDir: getAgentDir(),
         parentSessionDir: ctx.sessionManager.getSessionDir(),

@@ -995,6 +995,9 @@ input.remote-check-input { margin-top: 3px; }
 .subagent-settings-info span { margin: 0 4px; padding: 2px 6px; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-406)); background: hsl(var(--th) var(--ts) var(--l-925)); font-size: 10px; }
 .subagent-settings-info button { display: grid; width: 24px; height: 24px; place-items: center; padding: 0; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-457)); background: transparent; cursor: pointer; }
 .subagent-settings-info button:hover { background: hsl(var(--th) var(--ts) var(--l-925)); }
+.antigravity-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.subagent-settings-info .antigravity-status-action { display: inline; width: auto; height: auto; padding: 0; color: inherit; font-size: 11px; text-decoration: underline; }
+.subagent-settings-info .antigravity-status-action:disabled { opacity: .55; cursor: default; }
 .subagent-settings-info small, .subagent-settings-list p { color: hsl(var(--th) var(--ts) var(--l-489)); font-size: 11px; line-height: 1.6; }
 @container (max-width: 480px) {
   .subagent-settings-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }

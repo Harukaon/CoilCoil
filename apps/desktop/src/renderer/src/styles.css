@@ -289,19 +289,16 @@ body.resizing-panels .app-shell > .inspector-pane { transition: none; }
 .project-tree.active > .project-row { color: hsl(var(--th) var(--ts) var(--l-137)); }
 .project-row { display: flex; width: 100%; min-width: 0; height: 32px; align-items: center; border-radius: var(--radius-lg); font-size: 13px; }
 .project-row:hover { background: hsl(var(--th) var(--ts) var(--l-888)); }
-.project-row.chief-active { color: hsl(var(--th) var(--ts) var(--l-122)); background: hsl(var(--th) var(--ts) var(--l-878)); font-weight: 500; }
 .project-row[draggable="true"] { cursor: grab; }
 .project-row.dragging { opacity: .45; cursor: grabbing; }
 .project-row.drop-target { box-shadow: inset 0 2px 0 var(--c-blue-solid); }
-.project-toggle { display: flex; flex: 0 0 auto; height: 100%; align-items: center; justify-content: center; padding: 0 4px 0 8px; background: transparent; cursor: pointer; }
+.project-toggle { display: flex; min-width: 0; height: 100%; flex: 1; align-items: center; gap: 7px; padding: 0 4px 0 8px; text-align: left; background: transparent; cursor: pointer; }
 .project-leading { position: relative; display: grid; width: 15px; height: 15px; flex: 0 0 auto; place-items: center; }
 .project-folder-icon, .project-hover-icon { position: absolute; inset: 0; transition: opacity 120ms ease; }
 .project-hover-icon { opacity: 0; }
 .project-toggle:hover .project-folder-icon { opacity: 0; }
 .project-toggle:hover .project-hover-icon { opacity: 1; }
-.project-chief-trigger { display: flex; min-width: 0; height: 100%; flex: 1; align-items: center; gap: 6px; padding: 0 4px 0 3px; text-align: left; background: transparent; cursor: pointer; }
 .project-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-chief-pill { flex: 0 0 auto; padding: 1px 5px; border-radius: var(--radius-sm); color: hsl(var(--th) var(--ts) var(--l-300)); background: hsl(var(--th) var(--ts) var(--l-820)); font-size: 10px; font-weight: 500; line-height: 1.4; }
 /* 未读一律是绿点，运行中一律是转圈（见 WorkspaceSidebar 里的说明）。这里曾经
    是红点，用户说红色「有点突兀，感觉像错误一样」——「跑完了等你看」不是出错，
    所以界面里的点用绿色。Dock 角标不受这里影响，仍然是系统那个红底白字。 */
@@ -323,6 +320,7 @@ body.resizing-panels .app-shell > .inspector-pane { transition: none; }
 .conversation-row { max-width: 100%; gap: 7px; min-height: 30px; padding: 5px 7px; overflow: hidden; border-radius: var(--radius-lg); color: hsl(var(--th) var(--ts) var(--l-322)); font-size: 11px; text-align: left; }
 .conversation-row.active { color: hsl(var(--th) var(--ts) var(--l-137)); background: hsl(var(--th) var(--ts) var(--l-861)); }
 .conversation-row .conversation-status { display: grid; width: 11px; height: 11px; min-width: 11px; flex: 0 0 11px; place-items: center; overflow: visible; }
+.chief-conversation-icon { color: hsl(var(--th) var(--ts) var(--l-475)); }
 .conversation-row .conversation-title-text { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-remote-badge { flex: 0 0 auto; padding: 0 4px; border: 1px solid hsl(var(--th) var(--ts) var(--l-800)); border-radius: var(--radius-sm); color: hsl(var(--th) var(--ts) var(--l-453)); font-size: 9px; line-height: 14px; white-space: nowrap; }
 .conversation-row time { flex: 0 0 auto; color: hsl(var(--th) var(--ts) var(--l-563)); font-size: 10px; white-space: nowrap; }

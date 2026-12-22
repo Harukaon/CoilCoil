@@ -7,7 +7,7 @@ import type {
 } from "@coilcoil/runtime-protocol";
 import { Select, type SelectOption } from "../../ui/Select";
 import { toastError, toastSuccess } from "../../ui/toast";
-import { chosenSubagentModel, subagentBlurb, subagentModelsToSave, subagentTitle } from "../subagents/subagentProfiles";
+import { chosenSubagentModel, isAntigravitySubagent, subagentBlurb, subagentModelsToSave, subagentTitle } from "../subagents/subagentProfiles";
 import { useSubagentProfiles } from "../subagents/useSubagentProfiles";
 
 function modelOptions(configuration?: RuntimeConfiguration): SelectOption[] {
@@ -79,7 +79,8 @@ export function OnboardingAgentSetup({ configuration, runtimeId }: { configurati
           {profileList.error ? <small>读取子 Agent 配置失败：{profileList.error} <button className="secondary-button" type="button" onClick={() => void profileList.reload()}>重试</button></small> : null}
         </header>
         <div className="onboarding-agent-list">
-          {profileList.profiles.map((profile) => (
+          {/* 反重力用自己的模型和登录，在设置里单独配置。 */}
+          {profileList.profiles.filter((profile) => !isAntigravitySubagent(profile)).map((profile) => (
             <label className="onboarding-agent-row" key={`${profile.source}:${profile.name}`}>
               <span><strong>{subagentTitle(profile)}</strong><small>{subagentBlurb(profile)}</small></span>
               <Select

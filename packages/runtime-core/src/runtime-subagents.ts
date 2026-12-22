@@ -1,4 +1,5 @@
 import {
+  type AntigravityStatus,
   type SaveSubagentProfileInput,
   type SubagentConfiguration,
   type SubagentConfigurationInput,
@@ -21,6 +22,7 @@ import type { EventBus } from "@earendil-works/pi-coding-agent";
 import {
   SUBAGENT_VISIBILITY_REQUEST, subagentSettingsChanged, type SubagentVisibilityRequest,
 } from "@coilcoil/workflow/extensions/subagents/configuration.js";
+import { loginAntigravity, readAntigravityStatus } from "@coilcoil/workflow/extensions/subagents/antigravity-cli.js";
 import {
   LEGACY_SINGLE_MODEL_PROFILES,
   cleanSubagentModels,
@@ -82,6 +84,14 @@ export abstract class RuntimeSubagents extends RuntimeResourcesController {
 
   async getSubagentConfiguration(): Promise<SubagentConfiguration> {
     return this.readSubagentConfiguration();
+  }
+
+  getAntigravityStatus(): Promise<AntigravityStatus> {
+    return readAntigravityStatus();
+  }
+
+  loginAntigravity(): Promise<AntigravityStatus> {
+    return loginAntigravity();
   }
 
   private subagentProfileLocation(cwd?: string): { workflowDir: string; agentDir: string; cwd?: string } {
